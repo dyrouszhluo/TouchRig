@@ -9,6 +9,7 @@ import re
 import sqlite3
 import stat
 import sys
+import time
 from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
@@ -29,6 +30,10 @@ class Rejected(ValueError):
 class PlayError(Exception):
     def __init__(self, status):
         self.status = status
+
+
+class ObservationNeedsEdit(Exception):
+    pass
 
 
 def require(condition):
@@ -94,7 +99,7 @@ def checked_request(config, manifest):
         require(request["previousKey"] == operation_key(config, digest, previous))
         require(matches(DIGEST, request["prerequisite"]))
         fields += ("previousKey",)
-    return {field: request[field] for field in fields}
+    return {field: request[field] for field in fields}, request.get("publishEvidence")
 
 
 @contextmanager
@@ -312,16 +317,18 @@ def submit(api, db, config, request, stream, previous):
     save_step(db, key, "committed", edit, version)
 
 
-def confirm(api, config, request, row):
+def confirm(api, config, request, row, allow_edit):
     digest, stage = request["sha256"], request["stage"]
     edit, version, step = row["edit"], row["version"], row["step"]
     if stage == "upload" and step == "uploading":
         observed = matching_bundle(api, edit, digest)
         return observed if version in (None, observed) else None
-    if step == "committing" and api.edit_exists(edit):
-        return None
     if step not in ("committing", "committed"):
         return None
+    if api.edit_exists(edit):
+        return None
+    if not allow_edit:
+        raise ObservationNeedsEdit
     track = config["internalTrack"] if stage == "beta" else "production"
     check = api.insert()
     try:
@@ -337,9 +344,40 @@ def confirm(api, config, request, row):
     return None
 
 
-def distribute(config, policy, manifest, artifact=None, api_factory=Play):
+def android_publish_target(config, policy, request, previous):
+    require(previous is not None and previous["stage"] == "beta" and previous["digest"] == request["sha256"]
+            and previous["receipt"] and sha(previous["receipt"].encode()) == request["prerequisite"])
+    previous_policy, _ = json.loads(previous["binding"])
+    receipt = json.loads(previous["receipt"])
+    require(previous_policy == policy and receipt["versionCode"] == previous["version"]
+            and receipt["track"] == config["internalTrack"] and receipt["bundleId"] == config["bundleId"]
+            and receipt["destination"] == config["destination"] and receipt["key"] == request["previousKey"]
+            and receipt["sha256"] == request["sha256"])
+    installed_certificate = config.get("installedCertificateSha256")
+    require(matches(DIGEST, installed_certificate))
+    return {"bundleId": config["bundleId"], "destination": config["destination"],
+            "artifactSha256": request["sha256"], "certificateSha256": request["certificateSha256"],
+            "betaReceiptSha256": request["prerequisite"], "versionCode": version_code(receipt),
+            "track": config["internalTrack"], "installedCertificateSha256": installed_certificate}
+
+
+def publish_target(config, policy, manifest):
+    request, _ = checked_request(config, manifest)
+    require(request["stage"] == "publish")
+    with ledger(config) as db:
+        return {"target": android_publish_target(config, policy, request, record(db, request["previousKey"]))}
+
+
+def check_publish_evidence(evidence, target):
+    require(isinstance(evidence, dict) and evidence.keys() == {"sha256", "expiresAt", "target"}
+            and matches(DIGEST, evidence["sha256"])
+            and type(evidence["expiresAt"]) is int and time.time() < evidence["expiresAt"]
+            and evidence["target"] == target)
+
+
+def distribute(config, policy, manifest, artifact=None, api_factory=Play, *, reconcile=False):
     validate_policy(config)
-    request = checked_request(config, manifest)
+    request, evidence = checked_request(config, manifest)
     key, stage, digest = request["key"], request["stage"], request["sha256"]
     binding = encode([policy, request])
     pending = {"state": "pending", "key": key}
@@ -368,16 +406,24 @@ def distribute(config, policy, manifest, artifact=None, api_factory=Play):
             if stream is None:
                 # The original ledger reserves every delivery before a store write.
                 return {"state": "absent", "key": key}
+            if stage == "publish":
+                target = android_publish_target(config, policy, request, previous)
+                check_publish_evidence(evidence, target)
         # Existing operations only observe. A reservation is never offered for resubmission.
         try:
             with closing(api_factory(config)) as api:
+                dispatch = row is None
                 if row is None:
+                    if stage == "publish":
+                        check_publish_evidence(evidence, target)
                     with db:
                         db.execute("INSERT INTO operations (key, stage, digest, binding, step) VALUES (?, ?, ?, ?, ?)",
                                    (key, stage, digest, binding, "reserved"))
                     submit(api, db, config, request, stream, previous)
                     row = record(db, key)
-                version = confirm(api, config, request, row)
+                version = confirm(api, config, request, row, allow_edit=dispatch or reconcile)
+        except ObservationNeedsEdit:
+            return {**pending, "reason": "provider-write-required"}
         except (PlayError, Rejected, KeyError, TypeError, AttributeError):
             return pending
         if version is None:
@@ -401,9 +447,13 @@ def main(argv):
     if argv == ["init-ledger"]:
         with ledger(config, initialize=True):
             return {"initialized": True}
-    if argv[:1] == ["lookup"] and len(argv) == 2:
+    if argv[:1] == ["publish-target"] and len(argv) == 2:
+        return publish_target(config, POLICY_SHA256, Path(argv[1]))
+    if argv[:1] in (["lookup"], ["observe"]) and len(argv) == 2:
         return distribute(config, POLICY_SHA256, Path(argv[1]))
-    if argv[:1] == ["submit"] and len(argv) == 3:
+    if argv[:1] == ["reconcile"] and len(argv) == 2:
+        return distribute(config, POLICY_SHA256, Path(argv[1]), reconcile=True)
+    if argv[:1] in (["submit"], ["retry"]) and len(argv) == 3:
         return distribute(config, POLICY_SHA256, Path(argv[1]), Path(argv[2]))
     raise Rejected("Unsupported Google Play operation")
 

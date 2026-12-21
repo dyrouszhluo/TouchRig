@@ -85,7 +85,11 @@ module AppLoopStore
         { ready: !!(exact && exact.ready_for_internal_testing? && group.fetch_builds.none? { |item| item.id == exact.id }) }
       when "publish"
         candidate = version
-        ready = !!build && candidate.app_version_state == "PREPARE_FOR_SUBMISSION" &&
+        exact = build
+        group = beta_group
+        ready = !!exact && exact.build_beta_detail&.internal_build_state == "IN_BETA_TESTING" &&
+                group.fetch_builds.any? { |item| item.id == exact.id } &&
+                candidate.app_version_state == "PREPARE_FOR_SUBMISSION" &&
                 candidate.release_type == "AFTER_APPROVAL" && candidate.app_store_version_phased_release.nil? &&
                 @app.get_ready_review_submission(platform: IOS).nil? &&
                 @app.get_in_progress_review_submissions(platform: IOS).empty?

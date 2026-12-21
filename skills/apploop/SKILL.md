@@ -59,3 +59,11 @@ REQUEST_ID="$(uuidgen)"
 ## 验证候选版本
 
 按[场景说明](references/scenarios.md)分别验证输入、滑动、持久化和局部断网。发布前用 `delivery plan` 绑定受评审提交，再用 `delivery verify` 读取生产验证结论。查看 `releaseEligible`、`verificationFailure` 和下一阶段审批摘要。缺少场景、业务流程、真机或 Release 证据时保持阻塞。候选通过后仍须按阶段独立授权。不要从 Debug 成功推断 Release 可以签名。
+
+### 内测、提交和上线观察
+
+生产环境在 beta 后调用 `delivery verify-publish --delivery-id ID`。需要同一制品的全新安装、升级、权限与恢复验证以及责任人确认的发布资料。证明失效或变化时重新验证并重新取得对应摘要的人工批准。不得替人确认隐私声明。
+
+提交超时先用 `delivery reconcile --delivery-id ID --stage STAGE`，保留账本。未知或等待时禁止再次提交。需要写入的对账须先获授权。只有权威确认不存在且审批仍有效才显式 `delivery execute --delivery-id ID --stage STAGE --retry`。
+
+确认提交后用 `delivery observe --delivery-id ID` 分别报告审核、市场可用性、实装和健康。只有 proceed 为 true 才可考虑后续推进。缺证或失败时停止，使用 reproTask 关联原提交复现。不要把提交回执当成已上线或把离线样例当成真机结果。

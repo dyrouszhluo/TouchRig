@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 import zipfile
@@ -100,7 +101,20 @@ class DistributionTest(unittest.TestCase):
         beta = self.run_stage()
         self.assertEqual(beta["state"], "succeeded")
 
-        self.request("publish", beta)
+        request = self.request("publish", beta)
+        with self.assertRaises(adapter.Rejected):
+            self.run_stage(self.artifact)
+        target = adapter.publish_target(self.config, self.manifest)["target"]
+        self.assertEqual((target["version"], target["build"], target["buildId"], target["groupId"]),
+                         ("1.0", "12", "build-1", "group-1"))
+        evidence = {"sha256": "f" * 64, "expiresAt": int(time.time()) + 60, "target": target,
+                    "storeVersionId": "app-version-1"}
+        for changed in ({"storeVersionId": "other-version"}, {"expiresAt": 0},
+                        {"target": {**target, "buildId": "old-build"}}):
+            self.manifest.write_text(json.dumps({**request, "publishEvidence": {**evidence, **changed}}))
+            with self.assertRaises(adapter.Rejected):
+                self.run_stage(self.artifact)
+        self.manifest.write_text(json.dumps({**request, "publishEvidence": evidence}))
         self.confirmation = {"buildId": "build-1", "storeVersionId": "app-version-1"}
         self.assertEqual(self.run_stage(self.artifact)["state"], "pending")
         self.confirmation["released"] = True

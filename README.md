@@ -114,6 +114,10 @@ python3 tools/package_skill.py /absolute/new/path/apploop
 
 [MIT 许可证](LICENSE) · Copyright (c) 2026 AppLoop contributors。分发时保留版权和许可声明。Xcode、Android SDK、系统镜像、JDK、Gradle 和商店账号不随包分发。
 
+### 0.4.0-rc.7 的交付变化
+
+在生产 beta 后用[内测实装和资料校验](docs/publish-proof.md)生成公开审批摘要。提交超时先[对账](docs/reconciliation.md)，不要重建计划重复投递。取得提交回执后，用[上线观察](docs/observation.md)分别查询审核、可下载性、实装和健康。生产部署需要独立的验证和观测程序，离线样例仅用于验证流程。
+
 ### 0.4.0-rc.6 的验收变化
 
 [iOS 场景](docs/ios-smoke.md)支持 XCUITest 文本输入、滑动，以及应用内的冷启动和测试端点断开与恢复。重启前后检查同一数据容器，并在新进程中重新验证界面。

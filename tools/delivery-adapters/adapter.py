@@ -498,6 +498,33 @@ def predecessor(db, request, policy):
     return context, object_json(old[2])["buildId"]
 
 
+def ios_publish_target(db, config, request, policy):
+    previous, build_id = predecessor(db, request, policy)
+    receipt = object_json(record(db, request["previousKey"])[2])
+    require(receipt["stage"] == "beta" and receipt["appId"] == config["appId"]
+            and receipt["groupId"] == config["betaGroupId"] and receipt["key"] == request["previousKey"]
+            and receipt["sha256"] == request["sha256"] and receipt["version"] == previous["version"]
+            and receipt["build"] == previous["build"] and matches(LABEL, build_id))
+    return {"bundleId": config["bundleId"], "destination": config["destination"],
+            "artifactSha256": request["sha256"], "certificateSha256": request["certificateSha256"],
+            "betaReceiptSha256": request["prerequisite"], "version": previous["version"],
+            "build": previous["build"], "buildId": build_id, "groupId": receipt["groupId"]}
+
+
+def publish_target(config, manifest):
+    request = checked_request(config, manifest)
+    require(request["stage"] == "publish")
+    with closing(ledger(config)) as db:
+        return {"target": ios_publish_target(db, config, request, sha(encode(config)))}
+
+
+def check_publish_evidence(evidence, target):
+    require(isinstance(evidence, dict) and evidence.keys() == {"sha256", "expiresAt", "target", "storeVersionId"}
+            and matches(DIGEST, evidence["sha256"]) and matches(LABEL, evidence["storeVersionId"])
+            and type(evidence["expiresAt"]) is int and time.time() < evidence["expiresAt"]
+            and evidence["target"] == target)
+
+
 def distribute(config, root, manifest, artifact=None):
     request = checked_request(config, manifest)
     key, stage = request["key"], request["stage"]
@@ -508,6 +535,8 @@ def distribute(config, root, manifest, artifact=None):
         if current is None and artifact is None:
             # The single original ledger records every store write before dispatch.
             # Before any write, submit will also check the exact remote target.
+            if stage != "upload":
+                predecessor(db, request, policy)
             return {"state": "absent", "key": key}
         version = build = None
         if artifact is not None:
@@ -517,10 +546,15 @@ def distribute(config, root, manifest, artifact=None):
             if stage != "upload":
                 previous, context["buildId"] = predecessor(db, request, policy)
                 require(previous["version"] == version and previous["build"] == build)
+            if stage == "publish":
+                target = ios_publish_target(db, config, request, policy)
+                evidence = request.get("publishEvidence")
+                check_publish_evidence(evidence, target)
             preflight = store_worker(config, root, "preflight", context)
             require(preflight.get("ready") is True)
             if stage == "publish":
-                require(matches(LABEL, preflight["storeVersionId"]))
+                check_publish_evidence(evidence, target)
+                require(preflight["storeVersionId"] == evidence["storeVersionId"])
                 context["storeVersionId"] = preflight["storeVersionId"]
             target = version_slot(version)
             if stage != "publish":
@@ -587,7 +621,10 @@ def main(argv):
         return {"initialized": True}
     if argv[:1] == ["verify"] and len(args) == 2:
         return verify(config, *args, policy_sha=POLICY_SHA256)
-    if (argv[:1] == ["lookup"] and len(args) == 1) or (argv[:1] == ["submit"] and len(args) == 2):
+    if argv[:1] == ["publish-target"] and len(args) == 1:
+        return publish_target(config, *args)
+    if ((argv[:1] in (["lookup"], ["observe"]) and len(args) == 1)
+            or (argv[:1] in (["submit"], ["retry"]) and len(args) == 2)):
         return distribute(config, root, *args)
     raise Rejected("Unsupported adapter operation")
 

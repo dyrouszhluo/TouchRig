@@ -59,9 +59,11 @@ def distribute(command, manifest, artifact=None):
     record = LEDGER / key
     if record.is_file():
         emit(json.loads(record.read_bytes()))
-    elif command == "lookup":
+    elif command == "observe":
         emit({"state": "absent", "key": key})
     else:
+        if checked["stage"] == "upload" and (ROOT / "undispatched-upload").is_file():
+            sys.exit(75)
         if sha(artifact.read_bytes()) != checked["sha256"]:
             sys.exit(1)
         if checked["stage"] != "upload" and not (LEDGER / checked["previousKey"]).is_file():
@@ -89,7 +91,7 @@ if __name__ == "__main__":
             verify_source(*inputs)
         else:
             verify_signature(*inputs)
-    elif operation in ("lookup", "submit"):
+    elif operation in ("observe", "submit", "retry"):
         distribute(operation, *inputs)
     else:
         sys.exit(2)

@@ -131,8 +131,16 @@ def load_profile(project, name):
                            for key in tools}
     else:
         keys.append("xcodebuild")
+    if "observer" in profile:
+        keys.append("observer")
+    if mode == "production" and "publishVerifier" in profile:
+        keys.append("publishVerifier")
     for key in keys:
         result[key] = str(trusted_file(profile.get(key), executable=True))
+    if "publishVerifier" in keys and any(
+        os.path.samefile(result["publishVerifier"], result[key]) for key in ("verifier", "distributor")
+    ):
+        fail("DELIVERY_CONFIG", "Publish proof requires an independent administrator verifier.", 2)
     files = [result[key] for key in keys] + list(result.get("tools", {}).values())
     if mode == "production" and platform == "ios":
         sources = profile.get("provisioningFiles")

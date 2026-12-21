@@ -1,0 +1,15 @@
+{
+  "platform": "android",
+  "appId": "dev.apploop.example",
+  "version": "1.5.0",
+  "build": "105",
+  "markets": ["US", "CA"],
+  "observationHours": 24,
+  "maxEvidenceAgeHours": 12,
+  "metrics": {
+    "launch": {"minSamples": 100, "maxAnomalyRate": 0.02},
+    "crash": {"minSamples": 100, "maxAnomalyRate": 0.01},
+    "anr": {"minSamples": 100, "maxAnomalyRate": 0.005},
+    "criticalPath": {"minSamples": 50, "maxAnomalyRate": 0.05}
+  }
+}

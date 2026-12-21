@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -95,7 +96,8 @@ class GooglePlayTest(unittest.TestCase):
         self.digest = play.sha(self.artifact.read_bytes())
         self.config = {"kind": "google-play", "bundleId": "example.app", "destination": "example-play",
                        "internalTrack": "internal", "certificateSha256": "a" * 64, "ledger": str(self.root),
-                       "apiTimeout": 120, "serviceAccount": "fixture@example.invalid"}
+                       "apiTimeout": 120, "serviceAccount": "fixture@example.invalid",
+                       "installedCertificateSha256": "c" * 64}
         with play.ledger(self.config, initialize=True):
             pass
         self.manifest = self.root / "request.json"
@@ -112,10 +114,21 @@ class GooglePlayTest(unittest.TestCase):
             request["previousKey"] = previous["key"]
         return request
 
-    def run_adapter(self, request, submit=True):
+    def publish_request(self, beta):
+        request = self.request("publish", beta)
+        self.manifest.write_text(json.dumps(request))
+        log = self.api.log[:]
+        target = play.publish_target(self.config, self.policy, self.manifest)["target"]
+        self.assertEqual(self.api.log, log)
+        self.assertEqual((target["versionCode"], target["certificateSha256"], target["installedCertificateSha256"]),
+                         (123, "a" * 64, "c" * 64))
+        return {**request, "publishEvidence": {"sha256": "d" * 64, "target": target,
+                                               "expiresAt": int(time.time()) + 60}}
+
+    def run_adapter(self, request, submit=True, *, reconcile=False):
         self.manifest.write_text(json.dumps(request))
         result = play.distribute(self.config, self.policy, self.manifest, self.artifact if submit else None,
-                                 api_factory=lambda config: self.api)
+                                 api_factory=lambda config: self.api, reconcile=reconcile)
         self.assertEqual(result["key"], request["key"])
         return result
 
@@ -139,7 +152,15 @@ class GooglePlayTest(unittest.TestCase):
         self.assertEqual(set(self.api.store["tracks"]), {"internal"})
         self.assertEqual(self.run_adapter(beta), tested)
 
-        publish = self.request("publish", tested)
+        with self.assertRaises(play.Rejected):
+            self.run_adapter(self.request("publish", tested))
+        publish = self.publish_request(tested)
+        target = publish["publishEvidence"]["target"]
+        log = self.api.log[:]
+        with self.assertRaises(play.Rejected):
+            self.run_adapter({**publish, "publishEvidence": {**publish["publishEvidence"],
+                             "target": {**target, "installedCertificateSha256": "e" * 64}}})
+        self.assertEqual(self.api.log, log)
         result = self.run_adapter(publish)
         self.assertEqual(result["state"], "succeeded")
         self.assertEqual(self.writes(), [("upload",), ("update", "internal"), ("commit", False),
@@ -158,7 +179,13 @@ class GooglePlayTest(unittest.TestCase):
         self.assertEqual(uploaded["state"], "succeeded")
         beta = self.request("beta", uploaded)
         self.assertEqual(self.run_adapter(beta)["state"], "pending")
-        self.assertEqual(self.run_adapter(beta, submit=False)["state"], "succeeded")
+        log = self.api.log[:]
+        self.assertEqual(self.run_adapter(beta, submit=False),
+                         {"key": beta["key"], "state": "pending", "reason": "provider-write-required"})
+        self.assertEqual(self.run_adapter(beta)["state"], "pending")
+        self.assertEqual(self.api.log, log)
+        self.assertEqual(self.run_adapter(beta, submit=False, reconcile=True)["state"], "succeeded")
+        self.assertEqual([event[0] for event in self.api.log[len(log):]], ["insert", "delete"])
         self.assertEqual(self.writes(), [("upload",), ("update", "internal"), ("commit", False)])
 
     def test_unknown_commit_with_open_edit_never_reads_uncommitted_as_released(self):
@@ -168,6 +195,7 @@ class GooglePlayTest(unittest.TestCase):
         self.assertEqual(self.run_adapter(beta)["state"], "pending")
         log = self.api.log[:]
         self.assertEqual(self.run_adapter(beta, submit=False)["state"], "pending")
+        self.assertEqual(self.run_adapter(beta, submit=False, reconcile=True)["state"], "pending")
         self.assertEqual(self.run_adapter(beta)["state"], "pending")
         self.assertEqual(self.api.log, log)
         self.assertEqual(self.api.store["tracks"], {})
@@ -181,12 +209,12 @@ class GooglePlayTest(unittest.TestCase):
         self.assertEqual(self.run_adapter(beta)["state"], "pending")
         self.api.store = {"bundles": [{"sha256": self.digest, "versionCode": 123}],
                           "tracks": {"internal": {"track": "internal", "releases": [staged]}}}
-        self.assertEqual(self.run_adapter(beta, submit=False)["state"], "pending")
+        self.assertEqual(self.run_adapter(beta, submit=False, reconcile=True)["state"], "pending")
         staged["status"] = "completed"
         self.api.store["bundles"][0]["sha256"] = "f" * 64
-        self.assertEqual(self.run_adapter(beta, submit=False)["state"], "pending")
+        self.assertEqual(self.run_adapter(beta, submit=False, reconcile=True)["state"], "pending")
         self.api.store["bundles"][0]["sha256"] = self.digest
-        self.assertEqual(self.run_adapter(beta, submit=False)["state"], "succeeded")
+        self.assertEqual(self.run_adapter(beta, submit=False, reconcile=True)["state"], "succeeded")
         self.assertEqual(self.writes(), [("upload",), ("update", "internal"), ("commit", False)])
 
     def test_mismatched_upload_acknowledgment_remains_blocked(self):
@@ -219,7 +247,7 @@ class GooglePlayTest(unittest.TestCase):
         uploaded = self.run_adapter(self.request("upload"))
         tested = self.run_adapter(self.request("beta", uploaded))
         self.api.store["tracks"].clear()
-        self.assertEqual(self.run_adapter(self.request("publish", tested))["state"], "pending")
+        self.assertEqual(self.run_adapter(self.publish_request(tested))["state"], "pending")
         self.assertEqual(self.writes(), [("upload",), ("update", "internal"), ("commit", False)])
 
     def test_rejects_tampering_sandbox_and_wrong_prior_stage(self):

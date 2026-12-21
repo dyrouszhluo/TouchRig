@@ -292,6 +292,14 @@ def _delivery(_directory, delivery_id, record, now):
         from .delivery import _candidate_current
         candidate_ready = _candidate_current(record, now=now)
         item["releaseEligible"] = candidate_ready
+    if stage == "publish" and record.get("mode") == "production":
+        from .delivery import _digest
+        from .publish_proof import current
+        if not current(record, now=now):
+            item["nextAction"] = _action("verify_publish_evidence", "operator")
+            return item
+        if _mapping(approvals.get(stage)).get("digest") != _digest(record, stage, now=now):
+            approved = None
     if not candidate_ready:
         item["nextAction"] = _action("verify_delivery")
     elif _number(approved) and approved <= now:

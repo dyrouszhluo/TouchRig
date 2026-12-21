@@ -129,9 +129,11 @@ class ReleaseTest(unittest.TestCase):
         self.assert_fault("DELIVERY_RECONCILE", self.call, "execute", deliveryId=delivery_id, stage="upload")
         result = self.call("status", deliveryId=delivery_id)
         self.assertEqual(result["stages"]["upload"]["status"], "reconcile")
-        for _ in range(2):
-            result = self.call("execute", deliveryId=delivery_id, stage="upload")
+        expired = delivery.time.time() + delivery._APPROVAL_TTL
+        with patch.object(delivery.time, "time", return_value=expired):
+            result = self.call("reconcile", deliveryId=delivery_id, stage="upload")
             self.assertEqual(result["stages"]["upload"]["status"], "complete")
+        self.assertEqual(self.call("execute", deliveryId=delivery_id, stage="upload"), result)
         for stage in ("beta", "publish"):
             self.assert_fault("DELIVERY_APPROVAL_REQUIRED", self.call, "execute", deliveryId=delivery_id, stage=stage)
             self.approve(delivery_id, stage)
@@ -142,6 +144,62 @@ class ReleaseTest(unittest.TestCase):
         self.assertNotIn("local-fixture-", report)
         self.assertNotIn("ghp_", report)
         self.assertNotIn(str(self.root), report)
+
+    def test_absence_requires_fresh_approval_and_explicit_same_key_retry(self):
+        delivery_id = self.complete_signing()
+        args = {"deliveryId": delivery_id, "stage": "upload"}
+        marker = self.admin / "undispatched-upload"
+        ledger = self.admin / "ledger"
+        self.approve(delivery_id, "upload")
+        self.assert_fault("DELIVERY_RECONCILE", self.call, "execute", **args, retry=True)
+        marker.touch()
+        self.assert_fault("DELIVERY_RECONCILE", self.call, "execute", **args)
+        marker.unlink()
+        stage = self.call("execute", **args)["stages"]["upload"]
+        key = stage["operationKey"]
+        self.assertEqual((stage["observation"], stage["nextAction"]), ("absent", "execute-retry"))
+        self.assertEqual(list(ledger.iterdir()), [])
+
+        # A stale absence offer cannot authorize a write if the current answer is pending.
+        pending = delivery_support.encode({"key": key, "state": "pending"})
+        with patch.object(delivery, "adapter_command", return_value=pending) as adapter:
+            stage = self.call("execute", **args, retry=True)["stages"]["upload"]
+            self.assertEqual(stage["observation"], "pending")
+            self.assertEqual([call.args[1][1] for call in adapter.call_args_list], ["observe"])
+
+        expired = delivery.time.time() + delivery._APPROVAL_TTL
+        with patch.object(delivery.time, "time", return_value=expired):
+            stage = self.call("reconcile", **args)["stages"]["upload"]
+            self.assertFalse(stage["approvalCurrent"])
+            self.assert_fault("DELIVERY_APPROVAL_REQUIRED", self.call, "execute", **args, retry=True)
+        self.assertEqual(list(ledger.iterdir()), [])
+        self.approve(delivery_id, "upload")
+        for _ in range(2):
+            stage = self.call("execute", **args, retry=True)["stages"]["upload"]
+            self.assertEqual((stage["operationKey"], stage["status"]), (key, "complete"))
+        self.assertEqual((ledger / "submissions").read_text(), "upload\n")
+        attempt = json.loads((self.home / "delivery" / "operations" / (key + ".json")).read_bytes())
+        self.assertEqual(attempt["dispatches"], 2)
+
+    def test_provider_write_requires_an_explicit_approved_reconciliation(self):
+        delivery_id = self.complete_signing()
+        args = {"deliveryId": delivery_id, "stage": "upload"}
+        self.approve(delivery_id, "upload")
+        (self.admin / "undispatched-upload").touch()
+        self.assert_fault("DELIVERY_RECONCILE", self.call, "execute", **args)
+        key = self.call("status", deliveryId=delivery_id)["stages"]["upload"]["operationKey"]
+        pending = delivery_support.encode({"key": key, "state": "pending", "reason": "provider-write-required"})
+        receipt = delivery_support.encode({"key": key, "state": "succeeded", "receipt": "fixture-remote"})
+        with patch.object(delivery, "adapter_command", side_effect=[pending, pending, pending, receipt]) as adapter:
+            stage = self.call("reconcile", **args)["stages"]["upload"]
+            self.assertEqual(stage["nextAction"], "reconcile-with-provider-write")
+            expired = delivery.time.time() + delivery._APPROVAL_TTL
+            with patch.object(delivery.time, "time", return_value=expired):
+                self.assert_fault("DELIVERY_APPROVAL_REQUIRED", self.call, "reconcile", **args, allowProviderWrite=True)
+            stage = self.call("reconcile", **args, allowProviderWrite=True)["stages"]["upload"]
+            self.assertEqual(stage["status"], "complete")
+            self.assertEqual([call.args[1][1] for call in adapter.call_args_list],
+                             ["observe", "observe", "observe", "reconcile"])
 
     def test_dirty_source_failed_tests_and_wrong_head_rejected(self):
         (self.project / "untracked.txt").touch()
