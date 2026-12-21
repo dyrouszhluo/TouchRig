@@ -77,6 +77,19 @@ ci/check-mobile.sh --project "$PWD" --avd YOUR_AVD --include-recovery --output-d
 
 用本机已有 AVD 名替换 `YOUR_AVD`。依赖已缓存时可加 `--offline`。脚本启动临时目标、执行检查并回收，输出 `mobile.json` 与 `mobile.junit.xml`。可传 `--ios-only` 并省略 Android 参数，或加 `--android-only`。项目自己的场景放在 `apploop/journeys/`，可对已选目标调用 `journey run`。[双端 CI](docs/mobile-ci.md) · [自定义跨端场景](docs/journey.md) · [扫码和输入回归](ci/README.md)
 
+## 接手已有的 UI 故障
+
+在原项目和同一个 `APPLOOP_HOME` 中先查未完成的工作。用 `open` 中的失败 ID 阅读报告，按原场景修复应用后再严格复验。
+
+```sh
+bin/apploop --project "$PROJECT" --json project state --profile core
+bin/apploop --project "$PROJECT" --json run report "$FAILED_RUN_ID"
+bin/apploop --project "$PROJECT" --json scenario run "$SCENARIO" \
+  --fresh --request-id "$(uuidgen)" --parent-run "$FAILED_RUN_ID" --require-fix
+```
+
+普通场景通过只回答本次测试的结果。对于 iOS 模拟器 UI 断言失败，严格复验还核对原验收条件、实际驱动、运行环境、源码和产物。改弱测试、复用旧请求、缺失证据均无法关闭原问题。跨工作树可显式交接历史故障信息。[交接规则和 CI 退出码](docs/agent-handoff.md) · [发布验证器策略迁移](docs/store-adapters.md#verifier-policy)
+
 ## 按能力接入
 
 | 需求 | 入口与能力边界 |

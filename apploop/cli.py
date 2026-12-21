@@ -68,6 +68,21 @@ def _build_parser() -> argparse.ArgumentParser:
     desc = sub.add_parser("describe", help="Describe engine protocol and available tools")
     desc.add_argument("--profile", choices=PROFILES, default="all")
 
+    project = sub.add_parser("project", help="Inspect the selected project")
+    project_commands = project.add_subparsers(dest="project_cmd", required=True)
+    state = project_commands.add_parser(
+        "state", help="Read readiness, open issues and recent work without side effects")
+    state.add_argument("--profile", choices=PROFILES, default="all")
+
+    transfer = project_commands.add_parser("handoff", help="Exchange historical failure facts between linked worktrees")
+    actions = transfer.add_subparsers(dest="transfer", required=True)
+    export = actions.add_parser("export", help="Write a new facts file outside this clean worktree")
+    export.add_argument("--run-id", required=True)
+    export.add_argument("--output", required=True)
+    inspect = actions.add_parser("inspect", help="Check a facts file and independently supplied digest, without import")
+    inspect.add_argument("--file", required=True)
+    inspect.add_argument("--sha256", required=True)
+
     sc = sub.add_parser("scenario", help="List or run scenarios")
     sc_sub = sc.add_subparsers(dest="scenario_cmd")
     sc_sub.add_parser("list", help="List available scenarios")
@@ -78,6 +93,8 @@ def _build_parser() -> argparse.ArgumentParser:
     sc_run.add_argument("--fresh", action="store_true")
     sc_run.add_argument("--async", dest="run_async", action="store_true")
     sc_run.add_argument("--parent-run", dest="parent_run", default=None)
+    sc_run.add_argument("--require-fix", action="store_true",
+                        help="Fail a synchronous fresh rerun unless it clears its parent UI regression")
     sc_run.add_argument("--junit", default=None, help="Write JUnit XML report to PATH")
     sc_run.add_argument("--export", default=None, help="Export report, junit, and artifacts to DIR")
 
@@ -217,6 +234,10 @@ def _emit(payload: Dict[str, Any], as_json: bool, stream: Any = None) -> None:
             f"Scenario {payload.get('scenario')}: {payload.get('outcome')} "
             f"(exit={payload.get('exitCode')}, runId={payload.get('runId', '-')})\n"
         )
+        if payload.get("replayed"):
+            out.write("Replayed existing request. No new execution.\n")
+        if payload.get("fixCheck"):
+            out.write(f"Regression check: {payload['fixCheck']['reason']}\n")
         return
     if "scenarios" in payload and isinstance(payload["scenarios"], list):
         for sc in payload["scenarios"]:
@@ -328,9 +349,16 @@ def main(
         _emit(res, as_json)
         return _exit_code_of(res)
 
-    if args.cmd == "describe":
+    if args.cmd == "project" and args.project_cmd == "handoff":
+        from .handoff import handle
+        res = handle(engine, args)
+        _emit(res, as_json)
+        return _exit_code_of(res)
+
+    if args.cmd in ("describe", "project"):
         from .profiles import ProfileEngine
-        res = ProfileEngine(engine, args.profile).call("apploop_describe", {})
+        name = "apploop_describe" if args.cmd == "describe" else "apploop_project_state"
+        res = ProfileEngine(engine, args.profile).call(name, {})
         _emit(res, as_json)
         return _exit_code_of(res)
 
@@ -350,6 +378,11 @@ def main(
             _emit(res, as_json)
             return _exit_code_of(res)
         if args.scenario_cmd == "run":
+            if args.require_fix and (not args.parent_run or not args.fresh or args.run_async):
+                _emit({"error": {"code": "INVALID_ARGS",
+                                 "message": "--require-fix needs --parent-run, --fresh and synchronous execution."},
+                       "exitCode": EXIT_CONFIG}, as_json)
+                return EXIT_CONFIG
             req_id = args.request_id or uuid.uuid4().hex
             call_args: Dict[str, Any] = {
                 "scenario": args.name,
@@ -402,6 +435,15 @@ def main(
             if "error" in report:
                 _emit(report, as_json)
                 return _exit_code_of(report, EXIT_EXECUTION)
+
+            if "replayed" in res:
+                report = {**report, "replayed": res["replayed"]}
+                if res["replayed"] and "fixCheck" in res:
+                    report["fixCheck"] = res["fixCheck"]
+            if args.require_fix and _exit_code_of(report) == EXIT_OK:
+                if report.get("replayed") is not False or report.get("fixCheck", {}).get("regressionCleared") is not True:
+                    report = {**report, "scenarioExitCode": EXIT_OK, "exitCode": EXIT_ASSERTION,
+                              "fixRequired": True}
 
             try:
                 if args.junit:

@@ -392,6 +392,7 @@ class Device:
         self._lock_fd: Optional[int] = None
         self._journaled = False
         self.udid: str = ""
+        self.runtime_id = self.device_type_id = self.runtime_build = ""
         self._name = ""
         self._installed: set[str] = set()
         self.cleanup: str = "complete"
@@ -497,6 +498,9 @@ class Device:
                 raise DeviceError(f"invalid simctl list JSON: {exc}") from exc
 
             runtime_id, device_type_id = _select_runtime_and_device_type(data, self._model)
+            self.runtime_id, self.device_type_id = runtime_id, device_type_id
+            self.runtime_build = next((item.get("buildversion", "") for item in data.get("runtimes", [])
+                                       if isinstance(item, dict) and item.get("identifier") == runtime_id), "")
             name = f"apploop-{uuid.uuid4().hex}"
             _check_cancelled(self._cancelled)
             if self._journal_create:

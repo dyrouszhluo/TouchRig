@@ -25,7 +25,8 @@ class ProfileTests(unittest.TestCase):
         replies = [json.loads(line) for line in cli('mcp', 'serve', '--profile', 'core', input=wire).splitlines()]
         self.assertEqual([r['id'] for r in replies], [1, 2, 3, 4])
         names = {t['name'] for t in replies[1]['result']['tools']}
-        self.assertEqual(len(names), 9)
+        self.assertEqual(len(names), 10)
+        self.assertIn("apploop_project_state", names)
         described = replies[2]['result']['structuredContent']['tools']
         self.assertEqual(names, {t['name'] for t in described})
         self.assertTrue(replies[3]['result']['isError'])

@@ -10,7 +10,7 @@ import subprocess
 import time
 import uuid
 
-from . import build, device, reports
+from . import acceptance, build, device, provenance, reports
 from .app_exit import Launch, ProcessGone
 from .process_control import signal_group
 from .ui_checks import CHECK_REASONS, LAYOUT_CHECKS, check_evidence
@@ -149,6 +149,10 @@ def _scenario(project, scenario):
     return _app(project, config["app"]), actions, screenshot, driver
 
 
+def allow_fallback(steps, driver):
+    return driver == "auto" and bool(steps) and not any(action in LAYOUT_CHECKS for action, _ in steps)
+
+
 def _check_cancelled(cancelled):
     if cancelled():
         raise InterruptedError
@@ -271,6 +275,13 @@ def execute(project, scenario, variant, work, cancelled, progress):
         report["exitCode"] = exit_code
         report["failure"] = {"code": code, "message": message, "step": step}
 
+    def record_assertion(name, passed, message, **details):
+        report["assertions"].append({
+            "name": name, "passed": passed, "message": message, **details,
+            "assertionId": acceptance.assertion_id(report["acceptance"]["specDigest"], step),
+            "step": step, "driver": report["inputs"]["driver"],
+        })
+
     try:
         _check_cancelled(cancelled)
         try:
@@ -278,15 +289,21 @@ def execute(project, scenario, variant, work, cancelled, progress):
         except (ValueError, OSError, RuntimeError) as exc:
             message = str(exc) if isinstance(exc, ValueError) else "Could not read smoke configuration"
             raise SmokeFailure("smoke_config", message, 2) from exc
-        allow_fallback = driver == "auto" and not any(action in LAYOUT_CHECKS for action, _ in steps)
+        fallback = allow_fallback(steps, driver)
+        report["acceptance"] = acceptance.smoke_spec(project, app_config, steps, driver, fallback)
         report["inputs"] = reports.redact({**app_config, "allowScreenshot": allow_screenshot,
                                             "variant": variant})
         event("building")
+        before = provenance.tree_digest(project, source=True, cancelled=cancelled)
+        _check_cancelled(cancelled)
         built = build.build(project, app_config["path"], app_config["scheme"], derived, variant, cancelled)
         if not built["ok"]:
             events[-1]["diagnosticCount"] = len(built.get("diagnostics", []))
+            report["buildLocations"] = provenance.build_locations(built.get("diagnostics"), project)
+            if type(built.get("processExitCode")) is int:
+                report["processExitCode"] = built["processExitCode"]
             raise SmokeFailure("build_failed", "Xcode could not build a Debug Simulator app",
-                               built["exitCode"] or 4)
+                               build.failure_exit_code(built))
         app = Path(built["app"]).resolve()
         products = derived / "Build" / "Products" / "Debug-iphonesimulator"
         if not app.is_relative_to(products) or app.suffix != ".app" or not app.is_dir():
@@ -302,6 +319,8 @@ def execute(project, scenario, variant, work, cancelled, progress):
         event("booting")
         simulator = device.Device(work, cancelled)
         with simulator, ExitStack() as drivers:
+            report["provenance"] = provenance.measure(project, app, simulator, before, variant, cancelled)
+            _check_cancelled(cancelled)
             event("installing")
             documents = simulator.install(app, bundle)
             event("launching")
@@ -329,17 +348,16 @@ def execute(project, scenario, variant, work, cancelled, progress):
                 report["inputs"]["driver"] = "in-process"
             event("waiting_for_ui")
             try:
-                ready = ui.wait(lambda visible: True, stop_if_empty=bool(steps) and allow_fallback)
+                ready = ui.wait(lambda visible: True, stop_if_empty=fallback)
             except SmokeFailure:
-                if not steps or not allow_fallback:
+                if not fallback:
                     raise
                 ready = False
             if not ready:
                 ui = use_xcuitest()
                 ui.wait(lambda visible: True)
             _check_cancelled(guarded)
-            report["assertions"].append({"name": "foreground UI", "passed": True,
-                                         "message": "Received a foreground app snapshot"})
+            record_assertion("foreground UI", True, "Received a foreground app snapshot")
             for step, (action, target) in enumerate(steps, 1):
                 event(action)
 
@@ -348,8 +366,7 @@ def execute(project, scenario, variant, work, cancelled, progress):
                     _check_cancelled(guarded)
                     passed = details["status"] == "passed"
                     _, message = CHECK_REASONS[action][details["reason"]]
-                    report["assertions"].append({"name": f"step {step} {action}", "passed": passed,
-                                                 "message": message, "details": details})
+                    record_assertion(f"step {step} {action}", passed, message, details=details)
                     if not passed:
                         fail("ui_assertion", message, 1)
                         break
@@ -361,7 +378,7 @@ def execute(project, scenario, variant, work, cancelled, progress):
                         return bool(ui.seen) and target not in visible
                     return target in visible
 
-                if isinstance(ui, XCTestUI) or not allow_fallback:
+                if isinstance(ui, XCTestUI) or not fallback:
                     passed = ui.wait(condition)
                 else:
                     try:
@@ -379,8 +396,7 @@ def execute(project, scenario, variant, work, cancelled, progress):
                         raise SmokeFailure("ui_unavailable", "The app did not acknowledge the tap", 4)
                     passed = result["ok"]
                 message = "UI check passed" if passed else "Configured UI condition was not met"
-                report["assertions"].append({"name": f"step {step} {action}", "passed": passed,
-                                             "message": message})
+                record_assertion(f"step {step} {action}", passed, message)
                 if not passed:
                     fail("ui_assertion", message, 1)
                     break

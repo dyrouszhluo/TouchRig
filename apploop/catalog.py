@@ -31,6 +31,7 @@ def _tool(name, description, properties=None, required=()):
 TOOLS = [
     _tool("doctor", "Check project and local execution capabilities."),
     _tool("describe", "Read the local control API and its supported tools."),
+    _tool("project_state", "Read scoped readiness, recent runs and unresolved work. No recovery or writes."),
     _tool("build", "Synchronously compile a trusted project into a Debug app bundle without a simulator session.", {
         "path": {**NONEMPTY, "description": "Project-relative Xcode project or workspace path."},
         "scheme": NONEMPTY,

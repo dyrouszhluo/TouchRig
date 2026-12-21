@@ -24,12 +24,33 @@ Use the dedicated release account and reviewed build environment described in [r
   "scenarioTimeout": 600,
   "scenarios": {
     "ios-smoke": ["foreground UI"],
-    "sign-in": ["step 1 assertVisible"]
+    "sign-in": ["step 1 visible"]
+  },
+  "specDigests": {
+    "ios-smoke": "<reviewed ios-smoke specDigest>",
+    "sign-in": "<reviewed sign-in specDigest>"
   }
 }
 ```
 
 Use actual scenario and report assertion names from the installed AppLoop and reviewed project. Name the assertions required for each scenario, and include the acceptance scenarios specific to the app. The synthetic `offline-check` scenario cannot satisfy this production verifier. Each scenario runs fresh against the supplied snapshot through the installed CLI. The verifier checks the scenario identity, exit status, assertion results, and cleanup. It retains the reports alongside the review manifest and policy fingerprint under a content-addressed filename and reports the file's SHA-256 and the number of required assertions to AppLoop.
+
+#### Migrating a smoke policy
+
+Starting with 0.4.0-rc.5, pin each project UI smoke suite and `ios-smoke` separately.
+Use the exact 64-character lowercase `acceptance.specDigest` from a reviewed,
+fresh run of that scenario on the trusted baseline. Review the ordered actions,
+identifiers and expected behavior independently. Retain the pin in the
+administrator policy outside the tested branch. Do not derive a replacement pin
+from the candidate under review. Leave non-smoke suites out of `specDigests`.
+
+The verifier checks the pin, assertion count, ordered IDs, allowed driver
+transitions, measured build provenance and non-replayed execution. Missing
+or legacy smoke evidence fails closed. Formatting changes do not require
+a new pin. When intent changes, separately review the new specification,
+recompute the policy pin, install the reviewed adapter and create a new plan.
+Existing non-smoke suites can keep their assertion-name policies. A Debug
+simulator result alone does not verify the signed product or store availability.
 
 ### Distributor policy
 

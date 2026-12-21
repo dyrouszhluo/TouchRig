@@ -14,6 +14,8 @@ import unittest
 from unittest import mock
 import zipfile
 
+from apploop import acceptance
+
 ADAPTER_DIR = Path(__file__).resolve().parents[1] / "tools" / "delivery-adapters"
 SPEC = importlib.util.spec_from_file_location("reference_delivery_adapter", ADAPTER_DIR / "adapter.py")
 adapter = importlib.util.module_from_spec(SPEC)
@@ -279,6 +281,98 @@ print(json.dumps({"scenario": "release-ui", "outcome": "passed", "exitCode": 0,
                 config["scenarios"] = {"release-ui": ["missing assertion"]}
                 with self.assertRaises(adapter.Rejected):
                     adapter.verify(config, source, manifest)
+
+    def test_project_smoke_requires_independent_pins_and_complete_evidence(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name).resolve()
+        source = root / "snapshot"
+        smoke_dir = source / ".apploop" / "smoke"
+        smoke_dir.mkdir(parents=True)
+        (smoke_dir / "lesson-retry.json").write_text("{}", encoding="utf-8")
+        evidence = root / "evidence"
+        evidence.mkdir(mode=0o700)
+        manifest = root / "review.json"
+        review = {"mode": "production", "platform": "ios", "bundleId": "test.example.app",
+                  "commit": "a" * 40, "tree": "b" * 40, "profileDigest": "c" * 64}
+        manifest.write_text(json.dumps(review), encoding="utf-8")
+        fixture = root / "apploop-fixture"
+        fixture.write_text("""#!/usr/bin/python3
+import pathlib, sys
+assert sys.argv[1] == "--project"
+assert sys.argv[3:5] == ["scenario", "run"]
+assert sys.argv[6:] == ["--fresh", "--json"]
+print((pathlib.Path(sys.argv[2]) / (sys.argv[5] + "-report.json")).read_text())
+""", encoding="utf-8")
+        fixture.chmod(0o700)
+        config = {"kind": "verifier", "platform": "ios", "bundleId": review["bundleId"],
+                  "apploop": str(fixture), "evidence": str(evidence), "scenarioTimeout": 10,
+                  "scenarios": {"lesson-retry": ["step 2 visible"]}}
+
+        app = {"path": "Demo.xcodeproj", "scheme": "Demo"}
+
+        def smoke_report(target):
+            spec = acceptance.smoke_spec(
+                source, app, [("tap", "lesson-retry"), ("visible", target)], "xcuitest", False
+            )
+            names = ("foreground UI", "step 1 tap", "step 2 visible")
+            return {
+                "scenario": "lesson-retry", "acceptance": spec, "outcome": "passed",
+                "fresh": True, "replayed": False,
+                "provenance": {"version": 1, "status": "measured", "configuration": "Debug-iphonesimulator",
+                               "dataBaseline": "disposable-empty", "sourceDigest": "a"*64,
+                               "appDigest": "b"*64, "envFingerprint": "c"*64},
+                "cleanup": "complete", "exitCode": 0, "failure": None,
+                "assertions": [
+                    {"name": name, "passed": True, "driver": "xcuitest", "step": step,
+                     "assertionId": acceptance.assertion_id(spec["specDigest"], step)}
+                    for step, name in enumerate(names)
+                ],
+            }
+
+        def run(report):
+            (source / "lesson-retry-report.json").write_text(json.dumps(report), encoding="utf-8")
+            with mock.patch.object(adapter, "trusted_file", side_effect=Path):
+                return adapter.verify(config, source, manifest)
+
+        reviewed = smoke_report("reading-food")
+        weakened = smoke_report("question")
+        with self.assertRaises(adapter.Rejected):
+            run(reviewed)
+        config["specDigests"] = {"lesson-retry": "f" * 64}
+        with self.assertRaises(adapter.Rejected):
+            run(reviewed)
+        config["specDigests"]["lesson-retry"] = reviewed["acceptance"]["specDigest"]
+        with self.assertRaises(adapter.Rejected):
+            run(weakened)
+        self.assertEqual(run(reviewed)["tests"], 1)
+        for change in ({"fresh": False}, {"replayed": True}, {"provenance": {}},
+                       {"provenance": {**reviewed["provenance"], "appDigest": ""}}):
+            with self.subTest(change=change), self.assertRaises(adapter.Rejected):
+                run({**reviewed, **change})
+
+        # The required release label is still present when another result is omitted.
+        truncated = {**reviewed, "assertions": [reviewed["assertions"][0], reviewed["assertions"][2]]}
+        with self.assertRaises(adapter.Rejected):
+            run(truncated)
+        with self.assertRaises(adapter.Rejected):
+            run({**truncated, "acceptance": {**reviewed["acceptance"], "expectedAssertions": 2}})
+        tampered = json.loads(json.dumps(reviewed))
+        tampered["assertions"][2]["assertionId"] = tampered["assertions"][1]["assertionId"]
+        with self.assertRaises(adapter.Rejected):
+            run(tampered)
+        with self.assertRaises(adapter.Rejected):
+            run({field: value for field, value in reviewed.items() if field != "acceptance"})
+
+        legacy = {"scenario": "scan-login", "outcome": "passed", "cleanup": "complete",
+                  "exitCode": 0, "failure": None,
+                  "assertions": [{"name": "login succeeds", "passed": True}]}
+        (source / "scan-login-report.json").write_text(json.dumps(legacy), encoding="utf-8")
+        config["scenarios"]["scan-login"] = ["login succeeds"]
+        self.assertEqual(run(reviewed)["tests"], 2)
+        config["specDigests"]["unconfigured"] = "b" * 64
+        with self.assertRaises(adapter.Rejected):
+            run(reviewed)
 
     def test_unconfigured_checkout_cannot_dispatch(self):
         completed = subprocess.run([os.sys.executable, str(ADAPTER_DIR / "adapter.py"), "init-ledger"],

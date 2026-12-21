@@ -169,7 +169,7 @@ class Engine:
         self.engine_id = hashlib.sha256(identity).hexdigest()
         self.root = home / self.project_id
 
-    def call(self, name: str, args: dict) -> dict:
+    def call(self, name: str, args: dict, *, profile: str = "all") -> dict:
         """Apply the tool schema and return a JSON-compatible object."""
         if extensions.supports(name):
             return extensions.call(self, name, args)
@@ -186,6 +186,11 @@ class Engine:
                 from .runner import doctor
                 return {**doctor(self.project), "engineId": self.engine_id,
                         "projectId": self.project_id}
+            if name == "apploop_project_state":
+                from .project_state import project_state
+                # Deliberately before _locked: discovering a project must never create state.
+                state = project_state(self.project, self.root.parent, profile)
+                return {**state, "engineId": self.engine_id, "projectId": self.project_id}
             if name == "apploop_build":
                 return _build(self.project, args)
             if name == "apploop_scenario_list":
@@ -252,10 +257,15 @@ class Engine:
             if operation != "submit" or existing["params"] != args:
                 raise _Error("REQUEST_CONFLICT", "requestId is already bound to another operation or arguments.")
             self._recover(existing)
-            return _status(existing)
+            # A replay returns the same immutable run. It is not another verification.
+            status = {**_status(existing), "replayed": True}
+            if "parentRun" in args:
+                from .regression import compare
+                status["fixCheck"] = compare({}, {}, replayed=True)
+            return status
 
         if "parentRun" in args:
-            self._load(args["parentRun"])
+            parent_complete = bool(self._load(args["parentRun"]).get("report"))
         if not any(scenario["name"] == args["scenario"] for scenario in _list_scenarios(self.project)):
             raise _Error("SCENARIO_NOT_FOUND", "Scenario does not exist in the selected project.")
 
@@ -264,6 +274,8 @@ class Engine:
         directory.mkdir(mode=0o700)
         (directory / "work").mkdir(mode=0o700)
         run = {"runId": run_id, "params": args, "state": "queued", "cancelRequests": []}
+        if "parentRun" in args:
+            run["parentCompleteAtSubmit"] = parent_complete
         with self._lease(run_id) as lease:
             self._save(run)
             env = dict(os.environ)
@@ -282,7 +294,7 @@ class Engine:
             except OSError:
                 self._finish(run, _failure(args["scenario"], "WORKER_START_FAILED",
                                            "Could not start the run worker.", cleanup="complete"))
-        return _status(run)
+        return {**_status(run), "replayed": False}
 
     @contextmanager
     def _lease(self, run_id):
@@ -330,9 +342,22 @@ class Engine:
             report["parentRun"] = params["parentRun"]
         if report["cleanup"] == "failed":
             report["exitCode"] = 4
+        if "parentRun" in params:
+            report["fixCheck"] = self._fix_check(run, report)
         run["report"] = report
         run["state"] = report["outcome"]
         self._save(run)
+
+    def _fix_check(self, run, report):
+        from .regression import compare, verdict
+        if not run.get("parentCompleteAtSubmit"):
+            return verdict("PARENT_NOT_COMPLETE")
+        try:
+            parent = self._load(report["parentRun"]).get("report")
+            return compare(parent, report)
+        except (_Error, OSError, KeyError, ValueError, TypeError, RecursionError):
+            # A missing or damaged historical record cannot turn into a successful fix.
+            return verdict("INCOMPLETE_EVIDENCE")
 
     def _read_artifact(self, run, args):
         artifact_id = args["artifactId"]

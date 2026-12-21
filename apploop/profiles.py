@@ -5,10 +5,10 @@ from typing import Any, Dict
 PROFILES = ("all", "core", "ios", "android", "runner", "delivery")
 
 _CORE = frozenset("apploop_" + name for name in (
-    "doctor", "describe", "build", "scenario_list", "scenario_run", "run_status",
+    "doctor", "describe", "project_state", "build", "scenario_list", "scenario_run", "run_status",
     "run_report", "run_cancel", "artifact_read",
 ))
-_DISCOVERY = frozenset(("apploop_doctor", "apploop_describe"))
+_DISCOVERY = frozenset(("apploop_doctor", "apploop_describe", "apploop_project_state"))
 
 
 def visible(profile: str, name: str) -> bool:
@@ -39,6 +39,9 @@ class ProfileEngine:
     def call(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         if not visible(self.profile, name):
             return {"error": {"code": "unknown_tool", "message": "Tool is unavailable in this profile."}, "exitCode": 2}
+        if name == "apploop_project_state":
+            # Only the host can set the visibility scope. The public schema has no profile parameter.
+            return self.engine.call(name, arguments, profile=self.profile)
         result = self.engine.call(name, arguments)
         if name == "apploop_describe" and isinstance(result.get("tools"), list):
             return dict(result, tools=[tool for tool in result["tools"] if visible(self.profile, tool["name"])])

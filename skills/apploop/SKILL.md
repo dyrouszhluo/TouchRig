@@ -9,6 +9,12 @@ TouchRig 沿用 `apploop` 作为命令和技能名称。
 
 用当前编码 Agent 修复业务代码。用 AppLoop 的 CLI 或 stdio MCP 验证同一问题。将 `APPLOOP` 指向本技能目录的 `scripts/apploop` 绝对路径，`PROJECT` 指向获授权的项目根目录。使用 MCP 时先调用 `apploop_describe`。切换入口前核对 `engineId`、`projectId` 和协议版本。
 
+## 接手现有项目
+
+先运行 `"$APPLOOP" --project "$PROJECT" --json project state --profile core`，MCP 调用 `apploop_project_state`，参数为 `{}`。按需换到对应分组。查询只观察本机同一 `APPLOOP_HOME` 和项目目录，不能恢复任务或批准发布。查看 `open`、`active`、`blockers`、`recent` 和 `truncated`。如果缺少历史，先核对项目与引擎身份。空项目须先由宿主创建应用，离线示例只验证工具。
+
+对每条未结故障，按 `runId` 读取 `run report`，结合场景文件检查原始 `failure.step`、动作、目标和用户预期。`assertionIndex` 是断言序号，前台窗口检查也算一项。`scenarioPassed` 仅描述提交的测试。即使最新一次全绿，若出现 `SPEC_CHANGED` 仍需保留原始失败的验收条件，检查预期是否被放宽。不要用调整测试代替修复产品。
+
 ## 选择入口
 
 | 要验证的内容 | 起点 |
@@ -33,7 +39,14 @@ REQUEST_ID="$(uuidgen)"
 "$APPLOOP" --project "$PROJECT" scenario run "$SCENARIO" --request-id "$REQUEST_ID" --json
 ```
 
-记录失败步骤、断言、运行 ID、目标和测试层次。同一次提交重试时保持参数和请求 ID 一致。修改业务代码后使用新请求 ID 和相同断言复验，场景可传 `--parent-run "$FAILED_RUN_ID"`。异步受理后继续查询终态。报告前后差异、产物、清理结果和未覆盖行为。
+对已定位的 iOS 模拟器 UI 断言失败，保留原失败 ID 和场景语义。修复应用后用新请求严格复验。
+
+```sh
+"$APPLOOP" --project "$PROJECT" --json scenario run "$SCENARIO" --fresh \
+  --parent-run "$FAILED_RUN_ID" --request-id "$(uuidgen)" --require-fix
+```
+
+同一次提交因连接中断重试时，保持参数和请求 ID 一致。MCP 的 `apploop_scenario_run` 需要 `fresh: true`、`parentRun` 和新 `requestId`。检查提交响应 `replayed: false`，查询状态至终态，然后读取 `apploop_run_report`。只有新执行的 `fixCheck.regressionCleared: true` 才能说该 UI 问题通过原条件复验。旧报告不能证明本次重跑。其他故障要报告各自的实测结果和限制。再查 `project state`、跑受影响的回归，说明清理和仍缺的发布证据。
 
 进程退出后读取 `failure.code` 或 `session.error.code`。`APP_CRASHED` 有匹配的本地崩溃记录，先读 `crash.signal` 与 `crash.frames`。`APP_EXITED` 仅确认进程消失。UI 超时、业务断言失败与崩溃要分别报告。排查遮挡和截断时用 `hittable`、`notTruncated`，并核对执行动作后的业务状态。
 

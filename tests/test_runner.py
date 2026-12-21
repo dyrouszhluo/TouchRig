@@ -18,6 +18,7 @@ from unittest import mock
 
 import apploop
 from apploop import runner
+from apploop.build import failure_exit_code
 
 @contextmanager
 def _fake_peers(modules):
@@ -270,6 +271,7 @@ class RunnerTests(unittest.TestCase):
             return {"ok": True, "app": str(app_dir), "bundleId": "dev.apploop.scanlogin", "diagnostics": [], "exitCode": 0}
 
         build_mod.build = fake_build
+        build_mod.failure_exit_code = failure_exit_code
 
         device_mod = types.ModuleType("apploop.device")
 
@@ -755,7 +757,7 @@ class RunnerTests(unittest.TestCase):
             build_ok=False,
         )
         mods_b["apploop.build"].build = lambda *a, **kw: {
-            "ok": False, "app": None, "bundleId": None, "exitCode": 4,
+            "ok": False, "app": None, "bundleId": None, "exitCode": 3, "processExitCode": 3,
             "diagnostics": [{"file": "/Users/test-user/Secret/App.swift", "line": 42, "message": "Auth failed Bearer secret123 token=xyz"}],
         }
         patches = self._patch_fast_timeouts()

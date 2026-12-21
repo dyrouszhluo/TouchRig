@@ -30,7 +30,7 @@ def build_product(
     variant: str = "fixed",
 ) -> dict[str, Any]:
     """Compile and persist an app bundle from a trusted project."""
-    from .build import build as run_build
+    from .build import build as run_build, failure_exit_code
     from .build import discover
 
     if path is not None:
@@ -89,8 +89,7 @@ def build_product(
                 for diagnostic in result["diagnostics"]
             ]
             if not result["ok"]:
-                if "processExitCode" in result:
-                    result["exitCode"] = 4
+                result["exitCode"] = failure_exit_code(result)
                 return {**result, "app": None}
 
             app = Path(result["app"]).resolve()

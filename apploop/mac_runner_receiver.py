@@ -16,7 +16,8 @@ from uuid import uuid4
 
 from .extension_api import Fault
 from .mac_runner import (
-    COMMIT, IDENTIFIER, config, git, read_json, safe_environment, validate, write_json,
+    ASSERTION_ID, COMMIT, IDENTIFIER, MAX_ASSERTIONS, config, git, map_failure_code,
+    read_json, safe_environment, sanitize_evidence, sanitize_failure, validate, write_json,
 )
 
 MAX_REQUEST = 1024
@@ -69,11 +70,25 @@ def _state(job, **updates):
     return current
 
 
-def _finish(job, outcome, exit_code, cleanup, failure=None, assertions=None):
-    return _state(job, state=outcome, evidence={
-        "outcome": outcome, "exitCode": exit_code, "cleanup": cleanup, "failureCode": failure,
+def _finish(
+    job, outcome, exit_code, cleanup, failure=None, assertions=None,
+    assertion_count=None, truncated=None, failure_detail=None,
+):
+    raw_evidence = {
+        "outcome": outcome,
+        "exitCode": exit_code,
+        "cleanup": cleanup,
+        "failureCode": failure,
         "assertions": assertions if assertions is not None else [],
-    })
+    }
+    if assertion_count is not None:
+        raw_evidence["assertionCount"] = assertion_count
+    if truncated is not None:
+        raw_evidence["truncated"] = truncated
+    if failure_detail is not None:
+        raw_evidence["failure"] = failure_detail
+    evidence = sanitize_evidence(raw_evidence)
+    return _state(job, state=evidence["outcome"], evidence=evidence)
 
 
 def _summary(current, report=False):
@@ -81,11 +96,12 @@ def _summary(current, report=False):
               "state": current["state"], "updatedAt": current["updatedAt"],
               "cancelRequested": current["cancelRequested"], "exitCode": 0}
     if current["state"] in TERMINAL:
-        result["outcome"] = current["evidence"]["outcome"]
-        result["cleanup"] = current["evidence"]["cleanup"]
+        evidence = sanitize_evidence(current["evidence"])
+        result["outcome"] = evidence["outcome"]
+        result["cleanup"] = evidence["cleanup"]
         if report:
-            result["evidence"] = current["evidence"]
-            result["exitCode"] = current["evidence"]["exitCode"]
+            result["evidence"] = evidence
+            result["exitCode"] = evidence["exitCode"]
     elif report:
         result["evidence"] = None
     return result
@@ -226,19 +242,51 @@ def _checkout(repository, commit, directory):
 
 
 def _evidence(report):
+    if not isinstance(report, dict):
+        report = {}
     code = report.get("exitCode")
+    if type(code) is not int:
+        code = 4
     outcome = {0: "passed", 1: "failed", 3: "unavailable"}.get(code, "error")
-    failure = report.get("failure") or {}
-    reason = failure.get("code")
-    if not isinstance(reason, str) or not re.fullmatch(r"[A-Z0-9_]{1,60}", reason):
-        reason = None
-    assertions = [
-        {"index": index, "passed": item["passed"]}
-        for index, item in enumerate(report.get("assertions", [])[:100], start=1)
-        if isinstance(item, dict) and type(item.get("passed")) is bool
-    ]
+    raw_failure = report.get("failure")
+    reason = map_failure_code(raw_failure.get("code")) if isinstance(raw_failure, dict) else None
+    raw_assertions = report.get("assertions")
+    assertions = []
+    assertion_count = 0
+    first_failing_index = None
+    first_failing_assertion_id = None
+    if isinstance(raw_assertions, list):
+        for item in raw_assertions:
+            if not isinstance(item, dict) or type(item.get("passed")) is not bool:
+                continue
+            assertion_count += 1
+            if len(assertions) < MAX_ASSERTIONS:
+                assertions.append({"index": assertion_count, "passed": item["passed"]})
+            if not item["passed"] and first_failing_index is None:
+                first_failing_index = assertion_count
+                aid = item.get("assertionId")
+                if isinstance(aid, str) and re.fullmatch(ASSERTION_ID, aid):
+                    first_failing_assertion_id = aid
+    truncated = assertion_count > MAX_ASSERTIONS
+    failure_detail = sanitize_failure(
+        raw_failure,
+        fallback_code=reason,
+        fallback_assertion_index=first_failing_index,
+        fallback_assertion_id=first_failing_assertion_id,
+    )
+    if reason is None and failure_detail is not None:
+        reason = failure_detail.get("code")
     cleanup = "complete" if report.get("cleanup") == "complete" else "incomplete"
-    return outcome, code if code in (0, 1, 3) else 4, cleanup, reason, assertions
+    return (
+        outcome,
+        code if code in (0, 1, 3) else 4,
+        cleanup,
+        reason,
+        assertions,
+        assertion_count,
+        truncated,
+        failure_detail,
+    )
 
 
 def worker(job_id, lock_fd):
@@ -305,5 +353,5 @@ def worker(job_id, lock_fd):
             try:
                 _clear_job(job)
             except OSError:
-                result = (result[0], result[1], "incomplete", result[3], result[4])
+                result = (result[0], result[1], "incomplete", *result[3:])
             _finish(job, *result)

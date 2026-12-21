@@ -204,6 +204,14 @@ def _validate_scheme(scheme: str) -> str:
     return scheme
 
 
+def failure_exit_code(result: dict[str, Any]) -> int:
+    """Map tool failures into the AppLoop protocol, retaining the native code separately."""
+    code = result.get("exitCode")
+    if "processExitCode" in result or type(code) is not int or code not in (2, 3, 4):
+        return 4
+    return code
+
+
 def _parse_diagnostics(output: str) -> list[dict[str, Any]]:
     diagnostics: list[dict[str, Any]] = []
     seen: set[tuple[str, int, str]] = set()

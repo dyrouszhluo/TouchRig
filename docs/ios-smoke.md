@@ -45,3 +45,5 @@ apploop scenario run login-smoke --export ./smoke-results
 CLI 的 JSON 和 MCP 的 `apploop_run_report` 都在断言的 `details` 给出 `status` 和 `reason`。标签有可用度量时，还会给出以点为单位的 `requiredWidth` 和 `availableWidth`。这些字段只包含固定状态和度量，不包含标题、控件标识或覆盖物的类名。`indeterminate` 会使断言失败。
 
 报告通过 `inputs.driver` 记录使用的驱动。条件轮询的等待窗口为 15 秒，首次 XCUITest 构建和连接需要额外时间。XCTest 日志和诊断保存在私有运行目录中，DerivedData 在运行结束后清理。导出的时间线记录声明的检查，真机、后端和其他页面行为需另行验证。默认不截图。确认画面可以导出后，可在自定义 JSON 中添加 `"allowScreenshot": true`。
+
+使用 `--parent-run` 关联失败时，按[修复复验与交接规则](agent-handoff.md)检查 `fixCheck`。场景本身通过并不保证此前失败的用户要求已经满足。

@@ -6,11 +6,12 @@
 
 | 命令 | 用途 |
 | --- | --- |
+| `"$APPLOOP" project state --profile core --json` | 在当前项目范围发现未结故障、活动运行和需要核对的证据 |
 | `"$APPLOOP" doctor [--project PATH] [--json]` | 检查本地 Xcode / Simulator / 工具能力 |
 | `"$APPLOOP" describe [--project PATH] [--json]` | 输出协议版本、引擎和项目 ID 与工具清单 |
 | `"$APPLOOP" build [--path PATH] [--scheme NAME] [--variant fixed\|buggy]` | 构建 Debug Simulator 应用并返回应用包路径 |
 | `"$APPLOOP" scenario list [--project PATH] [--json]` | 列出项目及内置可用场景 |
-| `"$APPLOOP" scenario run <NAME> [--variant fixed\|buggy] [--request-id KEY] [--fresh] [--async] [--parent-run ID] [--junit PATH] [--export DIR]` | 运行场景；默认轮询至完成，传 `--async` 立即返回 `runId` |
+| `"$APPLOOP" scenario run <NAME> [--variant fixed\|buggy] [--request-id KEY] [--fresh] [--async] [--parent-run ID] [--require-fix] [--junit PATH] [--export DIR]` | 运行场景；默认轮询至完成，传 `--async` 立即返回 `runId` |
 | `"$APPLOOP" run status <RUNID>` | 查询运行状态（`state`、`done`、`exitCode`） |
 | `"$APPLOOP" run report <RUNID>` | 获取完成后完整报告 |
 | `"$APPLOOP" run cancel <RUNID> --request-id <KEY>` | 取消指定运行 |
@@ -18,6 +19,10 @@
 | `"$APPLOOP" mcp serve [--project PATH]` | 启动阻塞式 stdio MCP 服务 |
 
 扫码场景与 `offline-check` 的 `timeline.json` 是包含 `events` 数组的 JSON 对象，冒烟场景的 `timeline.jsonl` 每行记录一个 JSON 事件。
+
+## 交接和验收
+
+iOS UI 断言失败的严格复验需要 `--fresh --parent-run ID --require-fix` 和新请求。状态中的 `scenarioPassed` 不能替代 `fixCheck.regressionCleared`。同一仓库的干净 Git 工作树之间，可以在原目录执行 `project handoff export --run-id ID --output FILE`，在同提交的目标工作树执行 `project handoff inspect --file FILE --sha256 DIGEST`。独立核对摘要，且在目标工作树重现后才能使用新的本地失败 ID。交接文件只供参考，不携带授权或租约。跨主机和独立克隆请重新验证。
 
 ## 构建应用包
 
@@ -64,6 +69,7 @@
 
 - `apploop_doctor`
 - `apploop_describe`
+- `apploop_project_state`
 - `apploop_build` 在已授权项目中同步构建 Debug 应用。可选参数为项目内相对路径 `path`、`scheme` 和 `variant`（默认 `fixed`，也可用 `buggy`）。成功时返回已保存的 `.app` 路径。
 - `apploop_scenario_list`
 - `apploop_scenario_run`

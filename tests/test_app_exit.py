@@ -46,7 +46,7 @@ class LaunchTest(unittest.TestCase):
             "captureTime": stamp(self.start + 1), "exception": {"signal": "SIGTRAP", "type": "EXC_BREAKPOINT"},
             "asi": {"sensitive": "SAMPLE-SECRET"}, "faultingThread": 0,
             "threads": [{"frames": [{"imageIndex": 0, "imageOffset": 42},
-                                    {"imageIndex": 1, "imageOffset": 10},
+                                    {"imageIndex": 1, "imageOffset": 12},
                                     {"imageIndex": 1, "imageOffset": 5000000}]}],
             "usedImages": [{"name": "libSwiftCore.dylib"}, {"name": self.name, "base": 65536,
                             "size": 500, "arch": "arm64", "uuid": self.uuid, "path": container + "/" + self.name}],
@@ -59,6 +59,24 @@ class LaunchTest(unittest.TestCase):
     def check(self, **options):
         return self.launch.diagnose(directory=self.root, timeout=0, **options)
 
+    def test_caller_address_points_into_call_without_shifting_the_fault_pc(self):
+        for arch, caller in (("arm64", 12), ("arm64e", 12), ("x86_64", 15), ("x86_64h", 15)):
+            with self.subTest(arch=arch):
+                self.record["usedImages"][1]["arch"] = arch
+                frames = [{"imageIndex": 1, "imageOffset": offset}
+                          for offset in (20, 16, 0, -3, True, 500, 501)]
+                self.write(threads=[{"frames": frames}])
+                with patch("apploop.app_exit._tool", side_effect=[
+                    [f"UUID: {self.uuid} ({arch})"],
+                    ["failure (SchoolController.swift:247)", "tap (Components.swift:130)"],
+                ]) as tools:
+                    result = self.check()
+                self.assertEqual(tools.call_args.args[-3:], ("0x10000", "0x10014", hex(65536 + caller)))
+                self.assertEqual(result["crash"]["frames"], [
+                    {"file": "SchoolController.swift", "line": 247},
+                    {"file": "Components.swift", "line": 130},
+                ])
+
     def test_verified_arm64_frames_are_path_free(self):
         with patch("apploop.app_exit._tool", side_effect=[
             ["UUID: fake (x86_64)", f"UUID: {self.uuid.upper()} (arm64) private"],
@@ -69,7 +87,7 @@ class LaunchTest(unittest.TestCase):
         self.assertEqual(result["code"], "APP_CRASHED")
         self.assertEqual(result["crash"]["frames"], [{"file": "测试 View.swift", "line": 46}])
         self.assertEqual(result["crash"]["symbolication"], "matched")
-        self.assertEqual(tools.call_args.args[-3:], ("-l", "0x10000", "0x1000a"))
+        self.assertEqual(tools.call_args.args[-3:], ("-l", "0x10000", "0x10008"))
         for private in ("private", "SAMPLE-SECRET", "sensitive", self.udid, self.uuid, "2345", "token"):
             self.assertNotIn(private, str(result))
         xml = junit({"failure": {**result, "step": 4}, "exitCode": 4, "outcome": "error", "cleanup": "complete"})

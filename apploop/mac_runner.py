@@ -1,6 +1,7 @@
 """Client and stdio entry point for administrator-approved Mac runners."""
 
 import json
+import math
 import os
 import re
 import select
@@ -15,10 +16,78 @@ from .process_control import signal_group
 from .extension_api import Fault, tool
 
 LIMIT = 32 * 1024
+MAX_ASSERTIONS = 100
+MAX_STEP = 100_000
+MAX_ASSERTION_COUNT = 10_000_000
 IDENTIFIER = r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}"
 SCENARIO = r"[a-z0-9][a-z0-9-]{0,79}"
 COMMIT = r"[0-9a-f]{40}"
 JOB_ID = r"[0-9a-f]{32}"
+ASSERTION_ID = r"[0-9a-f]{64}"
+OUTCOMES = {"cancelled", "error", "failed", "passed", "unavailable"}
+CRASH_SIGNALS = ("SIGABRT", "SIGBUS", "SIGFPE", "SIGILL", "SIGSEGV", "SIGTRAP", "SIGSYS")
+CRASH_EXCEPTIONS = ("EXC_CRASH", "EXC_BAD_ACCESS", "EXC_BAD_INSTRUCTION", "EXC_ARITHMETIC",
+                    "EXC_SOFTWARE", "EXC_BREAKPOINT", "EXC_RESOURCE", "EXC_GUARD")
+CRASH_ARCHES = {"arm64", "arm64e", "x86_64"}
+CRASH_SYMBOLICATIONS = {"matched", "no_app_frame", "unavailable"}
+_BUILTIN_UPPER_CODES = (
+    "APP_CRASHED",
+    "APP_EXITED",
+    "ASSERTION_FAILED",
+    "BUILD_CLEANUP",
+    "BUILD_FAILED",
+    "BUILD_PRODUCT",
+    "CANCELLED",
+    "CAPABILITY_MISSING",
+    "CLEANUP_FAILED",
+    "EXECUTION_ERROR",
+    "INVALID_ARGUMENTS",
+    "INVALID_VARIANT",
+    "RUNNER_CANCELLED",
+    "RUNNER_CHECKOUT_FAILED",
+    "RUNNER_CONFIG_INVALID",
+    "RUNNER_DIRTY_SOURCE",
+    "RUNNER_EXECUTION_FAILED",
+    "RUNNER_INPUT_TIMEOUT",
+    "RUNNER_JOB_NOT_FOUND",
+    "RUNNER_LEASE_LOST",
+    "RUNNER_NOT_APPROVED",
+    "RUNNER_REQUEST_CONFLICT",
+    "RUNNER_SLOT_BUSY",
+    "RUNNER_SOURCE_UNAVAILABLE",
+    "RUNNER_TIMED_OUT",
+    "RUNNER_TRANSPORT_UNAVAILABLE",
+    "RUNNER_UNAVAILABLE",
+    "RUNNER_UNCONFIGURED",
+    "RUNNER_WORKER_LOST",
+    "RUNNER_WORKER_UNAVAILABLE",
+    "RUNTIME_MISSING",
+    "SCENARIO_NAME_COLLISION",
+    "SIMULATOR_CLEANUP",
+    "SMOKE_CONFIG",
+    "SMOKE_EXECUTION",
+    "TARGET_PID_CHANGED",
+    "TIMELINE_WRITE",
+    "UI_ASSERTION",
+    "UI_BRIDGE_BUILD",
+    "UI_UNAVAILABLE",
+)
+SAFE_FAILURE_CODES = {
+    **{code: code for code in _BUILTIN_UPPER_CODES},
+    "ui_assertion": "UI_ASSERTION",
+    "build_failed": "BUILD_FAILED",
+    "build_product": "BUILD_PRODUCT",
+    "build_cleanup": "BUILD_CLEANUP",
+    "smoke_config": "SMOKE_CONFIG",
+    "smoke_execution": "SMOKE_EXECUTION",
+    "ui_bridge_build": "UI_BRIDGE_BUILD",
+    "ui_unavailable": "UI_UNAVAILABLE",
+    "target_pid_changed": "TARGET_PID_CHANGED",
+    "capability_missing": "CAPABILITY_MISSING",
+    "runtime_missing": "RUNTIME_MISSING",
+    "simulator_cleanup": "SIMULATOR_CLEANUP",
+    "timeline_write": "TIMELINE_WRITE",
+}
 SUBMIT = {
     "projectId": IDENTIFIER, "profile": IDENTIFIER, "commit": COMMIT,
     "scenario": SCENARIO, "requestId": IDENTIFIER,
@@ -39,6 +108,133 @@ TOOLS = [
          required=tuple(props))
     for name, props in ACTIONS.items()
 ]
+
+
+def map_failure_code(code):
+    if not isinstance(code, str):
+        return None
+    return SAFE_FAILURE_CODES.get(code)
+
+
+def sanitize_crash(crash):
+    if not isinstance(crash, dict):
+        return None
+    result = {}
+    sig = crash.get("signal")
+    if sig in CRASH_SIGNALS:
+        result["signal"] = sig
+    exc = crash.get("exception")
+    if exc in CRASH_EXCEPTIONS:
+        result["exception"] = exc
+    arch = crash.get("architecture")
+    if isinstance(arch, str) and arch in CRASH_ARCHES:
+        result["architecture"] = arch
+    sym = crash.get("symbolication")
+    if isinstance(sym, str) and sym in CRASH_SYMBOLICATIONS:
+        result["symbolication"] = sym
+    frames = crash.get("frames")
+    frame_count = crash.get("frameCount")
+    if type(frame_count) is int and 0 <= frame_count <= 1024:
+        result["frameCount"] = frame_count
+    elif isinstance(frames, list):
+        result["frameCount"] = min(len(frames), 1024)
+    return result or None
+
+
+def sanitize_failure(
+    failure, *, fallback_code=None, fallback_assertion_index=None, fallback_assertion_id=None
+):
+    raw = failure if isinstance(failure, dict) else {}
+    result = {}
+    code = map_failure_code(raw.get("code"))
+    if code is None:
+        code = map_failure_code(fallback_code)
+    if code is not None:
+        result["code"] = code
+    step = raw.get("step")
+    if type(step) is int and 0 <= step <= MAX_STEP:
+        result["step"] = step
+    assertion_index = raw.get("assertionIndex")
+    if type(assertion_index) is int and 1 <= assertion_index <= MAX_ASSERTION_COUNT:
+        result["assertionIndex"] = assertion_index
+    elif type(fallback_assertion_index) is int and 1 <= fallback_assertion_index <= MAX_ASSERTION_COUNT:
+        result["assertionIndex"] = fallback_assertion_index
+    assertion_id = raw.get("assertionId")
+    if isinstance(assertion_id, str) and re.fullmatch(ASSERTION_ID, assertion_id):
+        result["assertionId"] = assertion_id
+    elif isinstance(fallback_assertion_id, str) and re.fullmatch(ASSERTION_ID, fallback_assertion_id):
+        result["assertionId"] = fallback_assertion_id
+    if code == "APP_CRASHED":
+        crash = sanitize_crash(raw.get("crash"))
+        if crash is not None:
+            result["crash"] = crash
+    return result or None
+
+
+def sanitize_evidence(evidence):
+    if not isinstance(evidence, dict):
+        raise ValueError("Invalid runner evidence")
+    outcome = evidence.get("outcome")
+    if not isinstance(outcome, str) or outcome not in OUTCOMES:
+        outcome = "error"
+    exit_code = evidence.get("exitCode")
+    expected = {"passed": 0, "failed": 1, "unavailable": 3, "error": 4, "cancelled": 4}
+    if type(exit_code) is not int or exit_code != expected[outcome]:
+        outcome, exit_code = "error", 4
+    cleanup = "complete" if evidence.get("cleanup") == "complete" else "incomplete"
+
+    raw_assertions = evidence.get("assertions")
+    assertions = []
+    valid_count = 0
+    first_failing_index = None
+    first_failing_assertion_id = None
+    if isinstance(raw_assertions, list):
+        for item in raw_assertions:
+            if not isinstance(item, dict) or type(item.get("passed")) is not bool:
+                continue
+            valid_count += 1
+            raw_index = item.get("index")
+            index = raw_index if type(raw_index) is int and 1 <= raw_index <= MAX_ASSERTION_COUNT else valid_count
+            if len(assertions) < MAX_ASSERTIONS:
+                assertions.append({"index": index, "passed": item["passed"]})
+            if not item["passed"] and first_failing_index is None:
+                first_failing_index = index
+                aid = item.get("assertionId")
+                if isinstance(aid, str) and re.fullmatch(ASSERTION_ID, aid):
+                    first_failing_assertion_id = aid
+
+    raw_count = evidence.get("assertionCount")
+    if type(raw_count) is int and len(assertions) <= raw_count <= MAX_ASSERTION_COUNT:
+        assertion_count = max(raw_count, valid_count)
+    else:
+        assertion_count = valid_count
+    truncated = assertion_count > len(assertions) or evidence.get("truncated") is True
+
+    failure_code = map_failure_code(evidence.get("failureCode"))
+    failure = sanitize_failure(
+        evidence.get("failure"),
+        fallback_code=failure_code,
+        fallback_assertion_index=first_failing_index,
+        fallback_assertion_id=first_failing_assertion_id,
+    )
+    if failure_code is None and failure is not None:
+        failure_code = failure.get("code")
+
+    if outcome == "passed" and (failure is not None or first_failing_index is not None
+                                or cleanup != "complete" or not assertions):
+        outcome, exit_code = "error", 4
+    result = {
+        "outcome": outcome,
+        "exitCode": exit_code,
+        "cleanup": cleanup,
+        "failureCode": failure_code,
+        "assertions": assertions,
+        "assertionCount": assertion_count,
+        "truncated": truncated,
+    }
+    if failure is not None:
+        result["failure"] = failure
+    return result
 
 
 def admin_root():
@@ -205,6 +401,44 @@ def _check_worktree(project, commit):
     raise Fault("RUNNER_DIRTY_SOURCE", "Submit the exact HEAD of a clean registered Git worktree", 2)
 
 
+def _public_result(result, name):
+    """Discard unrecognized peer fields, including messages beside the evidence."""
+    state = result.get("state")
+    if state not in (*OUTCOMES, "queued", "preparing", "running"):
+        raise ValueError("Invalid job state")
+    clean = {"jobId": result["jobId"], "state": state}
+    for key, pattern in SUBMIT.items():
+        if key in result:
+            if not isinstance(result[key], str) or not re.fullmatch(pattern, result[key]):
+                raise ValueError("Invalid job identity")
+            clean[key] = result[key]
+    for key in ("cancelRequested", "replayed"):
+        if type(result.get(key)) is bool:
+            clean[key] = result[key]
+    updated = result.get("updatedAt")
+    if type(updated) in (int, float) and 0 <= updated <= 2**53 and math.isfinite(updated):
+        clean["updatedAt"] = updated
+    code = result.get("exitCode")
+    if type(code) is not int or code not in (0, 1, 3, 4):
+        raise ValueError("Invalid job exit")
+    clean["exitCode"] = code
+    if result.get("outcome") in tuple(OUTCOMES):
+        clean["outcome"] = result["outcome"]
+    if result.get("cleanup") in ("complete", "incomplete"):
+        clean["cleanup"] = result["cleanup"]
+    if name == "runner_report":
+        if result.get("evidence") is None:
+            if state in OUTCOMES:
+                raise ValueError("Terminal report lacks evidence")
+            clean["evidence"] = None
+        else:
+            e = sanitize_evidence(result["evidence"])
+            if e["exitCode"] != code or e["outcome"] != state:
+                raise ValueError("Inconsistent evidence")
+            clean.update(evidence=e, outcome=e["outcome"], cleanup=e["cleanup"])
+    return clean
+
+
 def _send(command, root, name, args):
     request = json.dumps({"version": 1, "action": name, "args": args}).encode("ascii") + b"\n"
     try:
@@ -214,16 +448,17 @@ def _send(command, root, name, args):
             raise ValueError
         if "error" in response:
             error = response["error"]
-            if (re.fullmatch(r"[A-Z0-9_]{1,80}", error["code"]) and isinstance(error["message"], str)
-                    and len(error["message"]) <= 160 and error["exitCode"] in (1, 2, 3, 4)):
-                raise Fault(error["code"], error["message"], error["exitCode"])
+            reason = map_failure_code(error["code"])
+            if reason and type(error["exitCode"]) is int and error["exitCode"] in (1, 2, 3, 4):
+                raise Fault(reason, "The registered runner refused or could not complete this request.",
+                            error["exitCode"])
             raise ValueError
         result = response["result"]
         if not isinstance(result, dict) or not re.fullmatch(JOB_ID, result["jobId"]):
             raise ValueError
         if name != "runner_submit" and result["jobId"] != args["jobId"]:
             raise ValueError
-        return result
+        return _public_result(result, name)
     except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.TimeoutExpired) as error:
         raise Fault("RUNNER_TRANSPORT_UNAVAILABLE", "The approved runner did not return a valid response", 3) from error
 

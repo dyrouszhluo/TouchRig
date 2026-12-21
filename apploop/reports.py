@@ -232,6 +232,12 @@ def junit(report: Mapping[str, Any]) -> str:
         detail_parts.append(fail_msg)
     detail_text = "; ".join(detail_parts)
 
+    if clean.get("fixRequired") is True and exit_code == 1:
+        failures_count += 1
+        tc = ET.Element("testcase", {"classname": classname, "name": "regression verification"})
+        check = clean.get("fixCheck") or {}
+        ET.SubElement(tc, "failure", {"type": "regression", "message": _xml_safe(check.get("reason", "UNVERIFIED"))})
+        testcases.append(tc)
     if outcome == "cancelled" or exit_code == 5:
         skipped_count += 1
         tc = ET.Element("testcase", {"classname": classname, "name": f"{scenario}:cancelled"})

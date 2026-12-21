@@ -84,6 +84,25 @@ def _tool(deadline, *args):
     return proc.stdout.splitlines() if proc.returncode == 0 else []
 
 
+def _frame_offsets(frames, image_index, image):
+    """Keep the fault PC. Caller frames hold return PCs, often past the source line."""
+    # ARM64 instructions are four bytes. On variable-width x86, the byte
+    # immediately before the return address is still inside the call.
+    back = 4 if image["arch"] in ("arm64", "arm64e") else 1
+    result = []
+    for position, frame in enumerate(frames[:128]):
+        if frame.get("imageIndex") != image_index:
+            continue
+        offset = frame.get("imageOffset")
+        adjust = back if position else 0
+        # Validate the raw offset first. Never pull a foreign address in range.
+        if type(offset) is int and adjust <= offset < image["size"]:
+            result.append(offset - adjust)
+            if len(result) == 24:
+                break
+    return result
+
+
 def _symbolicate(app, image, offsets, deadline):
     """Use the matching slice of the dSYM, even for a universal simulator build."""
     arch, name = image["arch"], image["name"]
@@ -157,7 +176,7 @@ class Launch:
                         or image.get("arch") not in _ARCHES
                         or Path(image["path"]) != Path(report["procPath"]).with_name(image["name"])):
                     continue
-                offsets = [f.get("imageOffset") for f in frames[:128] if f.get("imageIndex") == idx][:24]
+                offsets = _frame_offsets(frames, idx, image)
                 crash["architecture"] = image["arch"]
                 crash["symbolication"], crash["frames"] = _symbolicate(
                     self.app, image, offsets, time.monotonic() + _TOOL_WAIT)

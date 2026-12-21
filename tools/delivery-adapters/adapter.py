@@ -20,6 +20,10 @@ GIT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){0,2}")
 STAGES = ("upload", "beta", "publish")
+SMOKE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+NON_SMOKE_BUILTINS = {"scan-login", "scan-success", "scan-blank"}
+SMOKE_FALLBACK = "in-process-with-xcuitest-fallback"
+SMOKE_DRIVERS = ("in-process", "xcuitest")
 
 # Set these at installation. AppLoop fingerprints this executable in its profile.
 POLICY_SHA256 = "UNCONFIGURED"
@@ -102,6 +106,37 @@ def run_json(argv, cwd, work, env, timeout):
     return object_json(raw)
 
 
+def verify_smoke_evidence(report, pin):
+    # The adapter is installed separately from AppLoop. Recompute the v1
+    # commitments here using policy and evidence from their respective sources.
+    require(report.get("fresh") is True and report.get("replayed") is False)
+    provenance = report.get("provenance")
+    require(isinstance(provenance, dict) and type(provenance.get("version")) is int
+            and provenance["version"] == 1 and provenance.get("status") == "measured"
+            and provenance.get("configuration") == "Debug-iphonesimulator"
+            and provenance.get("dataBaseline") == "disposable-empty"
+            and all(matches(DIGEST, provenance.get(key)) for key in ("sourceDigest", "appDigest", "envFingerprint")))
+    spec = report.get("acceptance")
+    require(isinstance(spec, dict) and type(spec.get("version")) is int and spec["version"] == 1)
+    count = spec.get("expectedAssertions")
+    semantics = spec.get("semanticsDigest")
+    policy = spec.get("driverPolicy")
+    require(type(count) is int and 1 <= count <= 101 and matches(DIGEST, semantics)
+            and policy in (*SMOKE_DRIVERS, SMOKE_FALLBACK))
+    require(spec.get("specDigest") == pin
+            and sha(encode(["apploop-smoke-spec", 1, semantics, count, policy])) == pin)
+    assertions = report["assertions"]
+    require(len(assertions) == count and assertions[0]["name"] == "foreground UI")
+    previous_driver = None
+    for step, assertion in enumerate(assertions):
+        driver = assertion.get("driver")
+        require(type(assertion.get("step")) is int and assertion["step"] == step
+                and assertion.get("assertionId") == sha(encode(["apploop-smoke-assertion", 1, pin, step]))
+                and driver in SMOKE_DRIVERS and (policy == SMOKE_FALLBACK or policy == driver)
+                and (previous_driver != "xcuitest" or driver == previous_driver))
+        previous_driver = driver
+
+
 def verify(config, source, manifest):
     require(config["kind"] == "verifier")
     review = read_json(manifest)
@@ -116,16 +151,28 @@ def verify(config, source, manifest):
     require(type(timeout) is int and 1 <= timeout <= 3600)
     suites = config["scenarios"]
     require(isinstance(suites, dict) and bool(suites))
+    for name, required in suites.items():
+        require(matches(LABEL, name) and name != "offline-check")
+        require(isinstance(required, list) and bool(required)
+                and all(isinstance(item, str) and item for item in required)
+                and len(set(required)) == len(required))
+    pins = config.get("specDigests", {})
+    require(isinstance(pins, dict) and pins.keys() <= suites.keys()
+            and all(matches(DIGEST, digest) for digest in pins.values()))
+    smoke_names = {
+        name for name in suites
+        if name == "ios-smoke" or (
+            name not in NON_SMOKE_BUILTINS and matches(SMOKE_NAME, name)
+            and (source / ".apploop" / "smoke" / (name + ".json")).is_file()
+        )
+    }
+    require(smoke_names <= pins.keys())
     reports = {}
     tests = 0
     with tempfile.TemporaryDirectory(prefix="apploop-verifier-", dir="/tmp") as temp:
         work = Path(temp)
         env = {**process_env(work), "APPLOOP_HOME": str(work / "state")}
         for name, required in suites.items():
-            require(matches(LABEL, name) and name != "offline-check")
-            require(isinstance(required, list) and bool(required)
-                    and all(isinstance(item, str) and item for item in required)
-                    and len(set(required)) == len(required))
             report = run_json([str(executable), "--project", str(source), "scenario", "run", name,
                                "--fresh", "--json"], work, work, env, timeout)
             require(report["scenario"] == name and report["outcome"] == "passed"
@@ -135,10 +182,17 @@ def verify(config, source, manifest):
             require(isinstance(assertions, list) and bool(assertions))
             passed = set()
             for assertion in assertions:
-                require(isinstance(assertion["name"], str) and assertion["name"]
+                require(isinstance(assertion, dict)
+                        and isinstance(assertion["name"], str) and assertion["name"]
                         and assertion["passed"] is True)
                 passed.add(assertion["name"])
             require(set(required) <= passed)
+            inputs = report.get("inputs")
+            report_is_smoke = ("acceptance" in report
+                               or (isinstance(inputs, dict) and inputs.get("driver") in SMOKE_DRIVERS))
+            if report_is_smoke or name in pins:
+                require(name in pins)
+                verify_smoke_evidence(report, pins[name])
             tests += len(required)
             reports[name] = report
     evidence_bytes = encode({"review": review, "policySha256": sha(encode(config)), "reports": reports})

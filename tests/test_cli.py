@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from apploop import cli
+from apploop.build import failure_exit_code
 
 
 class FakeEngine:
@@ -192,6 +193,7 @@ class TestCLI(unittest.TestCase):
             return {"ok": True, "app": str(app), "bundleId": "dev.a", "diagnostics": [], "exitCode": 0}
 
         build_mod.build = _fake_build
+        build_mod.failure_exit_code = failure_exit_code
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"APPLOOP_HOME": tmp}), \
                 mock.patch.dict(sys.modules, {"apploop.build": build_mod}):
             # Ambiguous without filters
@@ -208,6 +210,13 @@ class TestCLI(unittest.TestCase):
             app = Path(json.loads(out)["app"])
             self.assertTrue(app.is_relative_to(Path(tmp).resolve() / "builds"))
             self.assertEqual((app / "Info.plist").read_text(), "bundle")
+
+            build_mod.build = lambda *args: {
+                "ok": False, "exitCode": 65, "processExitCode": 65, "diagnostics": [],
+            }
+            code, out, _ = self._run(["build", "--scheme", "AppA", "--json"])
+            self.assertEqual(code, 4)
+            self.assertEqual(json.loads(out)["processExitCode"], 65)
 
             # Path traversal rejected
             code, out, _ = self._run(["build", "--path", "../escape.xcodeproj", "--json"])

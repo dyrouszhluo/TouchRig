@@ -753,8 +753,7 @@ def execute(
         build_res = build_mod.build(build_project, rel_app_path, scheme, derived_dir, norm_variant, cancelled)
         if not isinstance(build_res, dict) or not build_res.get("ok") or not build_res.get("app") or not build_res.get("bundleId"):
             diags = build_res.get("diagnostics", []) if isinstance(build_res, dict) else []
-            b_exit = build_res.get("exitCode", 4) if isinstance(build_res, dict) else 4
-            err_exit = b_exit if b_exit in (2, 3, 4) else 4
+            err_exit = build_mod.failure_exit_code(build_res) if isinstance(build_res, dict) else 4
             err_code = "MISSING_CAPABILITY" if err_exit == 3 else "APP_BUILD_FAILED"
             raise _RunnerError(err_code, _format_build_diagnostics(diags, reports_mod, hide), err_exit, 0)
         app_path, bundle_id = Path(str(build_res["app"])).resolve(), str(build_res["bundleId"])
