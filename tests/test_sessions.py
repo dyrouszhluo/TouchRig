@@ -180,7 +180,9 @@ class SessionsTest(unittest.TestCase):
         persisted = "".join(path.read_text() for path in directory.glob("*.json*"))
         persisted += "".join(path.read_text() for path in store.requests.iterdir())
         self.assertNotIn("secret", persisted)
-        self.assertNotIn("0.71", persisted)
+        # A fractional timestamp such as 1797892820.718244 can contain "0.71".
+        self.assertNotRegex(persisted, r'"(?:points|force)"\s*:')
+        self.assertNotRegex(persisted, r'(?<![\d.])0\.71(?!\d)')
         for changes in ({"force": 2}, {"time": -1}, {"phase": "hover"}, {"x": float("nan")}):
             malformed = {**args, "requestId": "fresh", "points": [args["points"][0],
                          {**args["points"][1], **changes}]}
