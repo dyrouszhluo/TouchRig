@@ -28,7 +28,7 @@ _PAGE_BYTES = 256 * 1024
 _PAGE_LIMIT = 200
 _MAX_SEQUENCE = 2**53 - 1
 _UNKNOWN = object()
-_ACTIONS = set("tap runtime gallery source pencil gatt snapshot debug review handoff start stop install".split())
+_ACTIONS = set("tap tapPoint swipe runtime gallery source pencil gatt snapshot debug review handoff start stop install".split())
 _LIFECYCLE = set("starting running stopping stopped error exited disconnected stale connected reconnected".split())
 _DEBUG_EVENTS = set("debugger.stopped debugger.running debugger.attached debugger.detached debugger.exited "
                     "debugger.attaching debugger.error debugger.native".split())
@@ -107,6 +107,11 @@ def _action_fields(action, raw):
             check = _choice(raw.get("check"), LAYOUT_CHECKS)
             if check:
                 fields["check"] = check
+    elif action in ("tapPoint", "swipe"):
+        for key in ("x", "y", "endX", "endY"):
+            value = raw.get(key)
+            if type(value) in (int, float) and 0 <= value <= 1:
+                fields[key + "Permille"] = round(value * 1000)
     elif action in OPERATIONS:
         operation = _choice(raw.get("operation"), OPERATIONS[action])
         if operation:
@@ -525,6 +530,34 @@ class Timeline:
             if not self._closed:
                 self._freeze(_code(reason))
 
+    def review(self):
+        """Read a small tail and derive a step number only for complete, current history."""
+        with self._changed:
+            instance = self._position().get("processInstance")
+            rows = [row for row, _ in self._events
+                    if not instance or row.get("processInstance") == instance]
+            controls = [row for row in rows if row["kind"] == "action.started"
+                        and row.get("action") in {"tap", "tapPoint", "swipe", "runtime", "gatt", "gallery", "pencil"}
+                        and row.get("args", {}).get("operation") not in ("inspect", "status")]
+            unbound = any(row["kind"] == "action.started" and not row.get("processInstance")
+                          and row.get("action") in {"tap", "tapPoint", "swipe", "runtime", "gatt", "gallery", "pencil"}
+                          and row.get("args", {}).get("operation") not in ("inspect", "status")
+                          for row, _ in self._events)
+            gap = bool(self._loss or self._floor or unbound or any(
+                row["kind"] in ("runtime.gap", "runtime.log-gap") for row in rows))
+            events, size = [], 0
+            for item in reversed(rows[-32:]):
+                size += _size(item)
+                if size > 64000:
+                    break
+                events.append(item)
+            result = {"cursor": self._cursor, "gap": gap, "truncated": len(events) < len(rows),
+                      "events": list(reversed(events)), "step": None if gap else len(controls),
+                      "actionId": controls[-1]["actionId"] if controls else None}
+            if self._incident and self._incident.get("processInstance") == instance:
+                result["incident"] = {k: self._incident[k] for k in ("reason", "ts", "gap", "cursor")}
+            return deepcopy(result)
+
     def query(self, operation, args=None):
         params = _validate(operation, args)
         with self._changed:
@@ -587,7 +620,7 @@ def _explain(data, action_id):
     observed = set()
     truncated = False
     remaining = _PAGE_BYTES - _size(action) - _size(result)
-    if action["action"] in ("tap", "snapshot", "pencil"):
+    if action["action"] in ("tap", "tapPoint", "swipe", "snapshot", "pencil"):
         observed.add("ui")
     gap = data["loss"]
     previous_cursor = action["cursor"]

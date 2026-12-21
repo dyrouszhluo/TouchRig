@@ -47,13 +47,14 @@ const inventory = (() => {
     for (const [key, watch] of watches) {
       const now = Date.now();
       if (pendingSerials.size >= 2 || pendingSerials.has(watch.serial) || busy.has(key) ||
-          !screenVisible(watch.device) || now - (lastPreview.get(watch.serial) ?? 0) < 1000) continue;
+          review.holds(watch.device) || !screenVisible(watch.device) || now - (lastPreview.get(watch.serial) ?? 0) < 1000) continue;
+      const revision = watch.revision;
       pendingSerials.add(watch.serial);
       lastPreview.set(watch.serial, now);
       api("android_preview", {serial: watch.serial, leaseId: watch.leaseId}, 20000)
         .then(image => {
           if (reconcileWatches()) render();
-          if (watches.get(key) !== watch || !screenVisible(watch.device)) return;
+          if (watches.get(key) !== watch || revision !== watch.revision || !screenVisible(watch.device)) return;
           if (image.mimeType !== "image/png" || !image.data) throw new Error("预览格式无效");
           watch.device.still = "data:image/png;base64," + image.data;
           watch.device.watchFrame = true;
@@ -79,7 +80,7 @@ const inventory = (() => {
       delete device.still;
       delete device.watchFrame;
       device.issue = device.message = "";
-      watches.set(device.key, {device, serial: row.serial, leaseId: row.leaseId});
+      watches.set(device.key, {device, serial: row.serial, leaseId: row.leaseId, revision: 0});
       watchTick();
     }
     render();
@@ -334,6 +335,23 @@ const inventory = (() => {
     return {key, action: "android_timeline", args: {serial: row.serial, leaseId: row.leaseId,
       package: app.package}, stream: {ageMs}};
   }
+  function reviewTarget(device) {
+    const row = devicesById.get(device.key);
+    if (row?.model !== "android" || row.kind !== "emulator" || !sessionId.test(row.leaseId) ||
+        !/^emulator-[0-9]{4}$/.test(row.serial)) return null;
+    const component = device.component?.split("/")[0];
+    const app = /^[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*)+$/.test(component) ? component : undefined;
+    const args = {serial: row.serial, leaseId: row.leaseId, ...(app ? {package: app} : {})};
+    return {key: JSON.stringify(args), args, permitted: true, available: watchable(row) && !busy.has(device.key),
+      watching: Boolean(watches.has(device.key) && device.watchFrame)};
+  }
+  function refreshReviewPreview(device) {
+    const watch = watches.get(device.key);
+    if (!watch) return;
+    watch.revision++;
+    lastPreview.delete(watch.serial);
+    watchTick();
+  }
   function inspector(device) {
     const row = devicesById.get(device.key);
     const android = row?.model === "android";
@@ -513,5 +531,6 @@ const inventory = (() => {
     });
     window.addEventListener("offline", () => { stopWatches(); render(); });
   }
-  return {accepts, status, preview, inspector, wire, clear, stopWatches, watchTick, openDemo, syncRuntime, evidenceTarget};
+  return {accepts, status, preview, inspector, wire, clear, stopWatches, watchTick, openDemo, syncRuntime, evidenceTarget,
+    reviewTarget, refreshReviewPreview};
 })();

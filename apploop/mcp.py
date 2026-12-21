@@ -140,7 +140,16 @@ class MCPServer:
         is_error = bool(payload.get("error")) or payload.get("ok") is False
         image = None
         mime_type = _IMAGE_TOOLS.get(name)
-        if mime_type:
+        if name in ("apploop_review_image", "apploop_review_freeze") and not is_error:
+            payload = dict(payload)
+            source = payload
+            if "frame" in payload:
+                source = payload["frame"] = dict(payload["frame"])
+            mime = source.get("mimeType")
+            data = source.pop("data", None)
+            if mime in ("image/png", "image/jpeg") and isinstance(data, str) and data:
+                image = {"type": "image", "mimeType": mime, "data": data}
+        elif mime_type:
             payload = dict(payload)
             data = payload.pop("data", None)
             if not is_error and payload.get("mimeType") == mime_type and isinstance(data, str) and data:

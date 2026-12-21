@@ -150,6 +150,8 @@ class Worker:
             return {"connected": False}
         if action == "read":
             return query(stream, args)
+        if action == "review_timeline":
+            return self.timeline.review()
         if action == "timeline":
             from .trace_tools import read
             return read(self.folder, args, self.timeline)

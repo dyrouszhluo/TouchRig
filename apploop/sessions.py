@@ -288,8 +288,9 @@ def _contact(directory, action, args):
         with socket.create_connection(("127.0.0.1", port), timeout={"gallery": 180, "debug": 85}.get(action, CONTROL_TIMEOUT)) as conn:
             conn.sendall(payload)
             with conn.makefile("rb") as stream:
-                line = stream.readline(REQUEST_LIMIT + 1)
-                if len(line) > REQUEST_LIMIT:
+                limit = 5 * 1024 * 1024 if action == "_review_freeze" else REQUEST_LIMIT
+                line = stream.readline(limit + 1)
+                if len(line) > limit:
                     raise ValueError("Oversize worker response.")
                 reply = json.loads(line)
                 if type(reply) is not dict:

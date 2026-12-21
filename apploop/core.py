@@ -172,7 +172,7 @@ class Engine:
     def call(self, name: str, args: dict, *, profile: str = "all") -> dict:
         """Apply the tool schema and return a JSON-compatible object."""
         if extensions.supports(name):
-            return extensions.call(self, name, args)
+            return extensions.call(self, name, args, profile=profile)
         if isinstance(name, str) and name.startswith(SESSION_TOOL_PREFIX) and name in _SCHEMAS:
             from . import sessions
             return sessions.call(self.project, name[len(SESSION_TOOL_PREFIX):], args)

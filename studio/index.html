@@ -9,9 +9,11 @@
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="virtual-pencil.css">
   <link rel="stylesheet" href="evidence.css">
+  <link rel="stylesheet" href="review.css">
   <script src="inventory.js" defer></script>
   <script src="virtual-pencil.js" defer></script>
   <script src="evidence.js" defer></script>
+  <script src="review.js" defer></script>
   <script src="studio.js" defer></script>
 </head>
 <body>
@@ -39,6 +41,18 @@
   <section id="viewport" class="viewport" aria-label="设备画布">
     <div id="world" class="world"></div>
     <div class="canvas-title"><strong>设备画布</strong><span id="device-count"></span></div>
+    <div class="review-tools floating" aria-label="走查工具">
+      <div class="review-modes" role="group" aria-label="走查模式">
+        <button type="button" data-review-mode="operate" aria-pressed="true" title="点按或滑动实时画面"><svg aria-hidden="true"><use href="icons.svg#cursor"></use></svg>操作</button>
+        <button type="button" data-review-mode="inspect" aria-pressed="false" title="冻结画面并查看控件"><svg aria-hidden="true"><use href="icons.svg#inspect"></use></svg>检查</button>
+        <button type="button" data-review-mode="annotate" aria-pressed="false" title="冻结画面并圈选问题"><svg aria-hidden="true"><use href="icons.svg#lasso"></use></svg>圈选</button>
+      </div>
+      <div id="review-shapes" class="review-shapes" role="group" aria-label="选区形状" hidden>
+        <button type="button" data-review-shape="point" aria-pressed="false">点选</button>
+        <button type="button" data-review-shape="rect" aria-pressed="true">矩形</button>
+        <button type="button" data-review-shape="lasso" aria-pressed="false">套索</button>
+      </div>
+    </div>
     <div id="empty" class="empty-canvas" hidden><p>画布上没有设备</p><button id="empty-add" type="button">添加设备</button></div>
     <div class="toolbar floating" role="toolbar" aria-label="画布工具">
       <button class="icon-btn active" data-mode="select" title="选择 (V)" aria-label="选择 (V)" aria-pressed="true"><svg aria-hidden="true"><use href="icons.svg#cursor"></use></svg></button>
@@ -85,6 +99,51 @@
   </section>
   <aside id="inspector" class="inspector" aria-label="设备检查器">
     <div class="inspector-heading"><span>检查器</span><button id="close-inspector" class="icon-btn" title="收起检查器" aria-label="收起检查器"><svg aria-hidden="true"><use href="icons.svg#panel"></use></svg></button></div>
+    <section id="review-panel" aria-label="走查检查器" hidden>
+      <div class="review-heading">
+        <div><h1 id="review-title"></h1><p id="review-device"></p></div>
+        <span id="review-frame-state" class="review-badge" hidden></span>
+      </div>
+      <p id="review-status" class="review-status" role="status" hidden></p>
+      <div id="review-capture" class="review-capture" hidden>
+        <span id="review-frame-meta"></span>
+        <button type="button" id="review-resume" class="text-button">恢复操作</button>
+      </div>
+      <section id="review-selection" class="review-section" aria-labelledby="review-selection-title" hidden>
+        <div class="review-heading"><h2 id="review-selection-title"></h2><button type="button" class="text-button" id="review-clear">清除选区</button></div>
+        <p id="review-coordinates" class="review-coordinates"></p>
+        <p id="review-hit-note" class="hint" hidden></p>
+        <dl id="review-node" class="review-fields" hidden>
+          <div><dt>标识</dt><dd id="review-identifier"></dd></div>
+          <div><dt>类型</dt><dd id="review-class"></dd></div>
+          <div><dt>标签</dt><dd id="review-label"></dd></div>
+        </dl>
+        <details id="review-hierarchy" hidden><summary>控件层级</summary><ol id="review-ancestors"></ol></details>
+        <button type="button" id="review-use-point" class="secondary" hidden>用此点新建走查卡</button>
+      </section>
+      <form id="review-form" class="review-section" hidden>
+        <label for="review-expected">预期变化</label>
+        <textarea id="review-expected" maxlength="800" rows="4" placeholder="例如：确认后显示保存成功，并返回上一页。" required></textarea>
+        <label for="review-scenario">复验场景 <span>可选</span></label>
+        <input id="review-scenario" maxlength="120" autocomplete="off" spellcheck="false" placeholder="填写 Agent 可重跑的场景名">
+        <p id="review-draft-note" class="hint" role="status" hidden></p>
+        <div class="review-actions">
+          <button id="review-submit" type="submit" class="primary">提交走查卡</button>
+          <button id="review-save" type="button" class="secondary">保存草稿</button>
+          <button id="review-discard" type="button" class="text-button">丢弃草稿</button>
+        </div>
+      </form>
+      <section id="review-created" class="review-section" aria-label="已创建的走查卡" hidden>
+        <div class="review-heading"><h2 id="review-card-number"></h2><span class="review-badge" id="review-card-state"></span></div>
+        <label for="review-card-ref">卡片引用</label>
+        <input id="review-card-ref" readonly spellcheck="false">
+        <div class="review-actions">
+          <button type="button" id="review-copy" class="secondary">复制引用</button>
+          <button type="button" id="review-next" class="text-button">新建走查卡</button>
+        </div>
+        <p id="review-copy-note" class="hint" role="status" hidden></p>
+      </section>
+    </section>
     <div id="inspector-empty" class="inspector-empty" hidden><svg aria-hidden="true"><use href="icons.svg#cursor"></use></svg><p>选择画布上的设备</p></div>
     <div id="attached-inspector" hidden>
       <div class="device-identity"><span class="device-glyph"><svg aria-hidden="true"><use href="icons.svg#phone"></use></svg></span>

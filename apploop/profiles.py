@@ -14,6 +14,8 @@ _DISCOVERY = frozenset(("apploop_doctor", "apploop_describe", "apploop_project_s
 def visible(profile: str, name: str) -> bool:
     if profile == "all":
         return True
+    if profile in ("core", "ios", "android") and name.startswith("apploop_review_"):
+        return profile != "core" or name in {"apploop_review_list", "apploop_review_show", "apploop_review_image"}
     if profile == "core":
         return name in _CORE
     if profile == "ios":
@@ -39,7 +41,7 @@ class ProfileEngine:
     def call(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         if not visible(self.profile, name):
             return {"error": {"code": "unknown_tool", "message": "Tool is unavailable in this profile."}, "exitCode": 2}
-        if name == "apploop_project_state":
+        if name == "apploop_project_state" or name.startswith("apploop_review_"):
             # Only the host can set the visibility scope. The public schema has no profile parameter.
             return self.engine.call(name, arguments, profile=self.profile)
         result = self.engine.call(name, arguments)

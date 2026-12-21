@@ -5,7 +5,7 @@ function createStudioEvidence({api, onLegacy}) {
   const pageSize = 36;
   const refreshMs = 1800;
   const idPattern = /^[0-9a-f]{32}$/;
-  const actionNames = {
+  const actionNames = {tapPoint: "点按画面", swipe: "滑动",
     tap: "点按控件", runtime: "RuntimeKit", gallery: "导入相册", source: "媒体输入", pencil: "画笔",
     gatt: "虚拟 GATT", snapshot: "读取界面", debug: "调试器", review: "走查", handoff: "交接",
     start: "启动应用", stop: "停止应用", install: "安装应用"

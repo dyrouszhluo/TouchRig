@@ -8,6 +8,12 @@
 
 图中左侧是开启自动刷新的 Android 35 模拟器，右侧是 iPad 模拟器的实时 App 窗口。笔迹由合成输入写入 PencilKit。两台设备均运行随包样例。[双端画布验收脚本](integration/studio/mobile.md)
 
+## 3.2.0-rc.1 · 在画布上直接指出问题
+
+在 iOS 或 Android 模拟器画面上操作 App，切到「检查」看坐标与层级，或用矩形和套索圈出问题。填写预期并提交后，任意 Agent 在同一项目调用 `project state` 就能找到卡片，按需读取标记图、当时的业务状态和操作历史。
+
+[在自己的 App 上试一次](docs/walkthrough.md) · [让 Agent 接手走查卡](skills/apploop/references/reviews.md)
+
 ## 3.1.0-rc.1 · 从一次操作查到失败位置
 
 ```mermaid

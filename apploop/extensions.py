@@ -5,12 +5,12 @@ import math
 import re
 
 from . import (android, android_build, android_diagnostics, android_sdk, android_stream, conditions, delivery, inventory, journey,
-               mac_runner, physical, physical_tests, pool, trace_tools)
+               mac_runner, physical, physical_tests, pool, review, trace_tools)
 from .extension_api import Fault
 from .session_protocol import SessionError, private_directory
 
 PROVIDERS = (android, android_build, android_diagnostics, android_sdk, android_stream, trace_tools, conditions, physical, physical_tests,
-             inventory, journey, pool, delivery, mac_runner)
+             inventory, journey, pool, delivery, mac_runner, review)
 TOOLS = [entry for module in PROVIDERS for entry in module.TOOLS]
 _BY_NAME = {entry["name"]: (module, entry["inputSchema"])
             for module in PROVIDERS for entry in module.TOOLS}
@@ -27,7 +27,7 @@ def _check(value, rule, depth=0):
         return False
     if kind == "string":
         return (type(value) is str and rule.get("minLength", 0) <= len(value) <= rule.get("maxLength", 4096)
-                and all(c.isprintable() for c in value)
+                and all(c.isprintable() or rule.get("format") == "multiline" and c in "\n\r\t" for c in value)
                 and ("pattern" not in rule or re.fullmatch(rule["pattern"], value) is not None))
     if kind == "boolean":
         return type(value) is bool
@@ -75,12 +75,13 @@ def _invoke(function):
                 "error": {"code": "PROVIDER_ERROR", "message": "The provider could not finish the operation."}}
 
 
-def call(engine, name, args):
+def call(engine, name, args, *, profile="all"):
     def dispatch():
         module, schema = _BY_NAME[name]
         if not _check(args, schema):
             raise Fault("INVALID_ARGUMENTS", "Arguments do not match the tool schema.", 2)
-        return module.handle(name.removeprefix("apploop_"), args, engine.project, _state(engine))
+        options = {"profile": profile} if module is review else {}
+        return module.handle(name.removeprefix("apploop_"), args, engine.project, _state(engine), **options)
     return _invoke(dispatch)
 
 

@@ -65,7 +65,7 @@ iOS UI 断言失败的严格复验需要 `--fresh --parent-run ID --require-fix`
 
 连接后调用 `apploop_describe`，记录 `protocol`、`engineId` 和 `projectId`。在 CLI 与 MCP 间切换或重新连接后，先核对当前身份与原记录。CLI 可用 `"$APPLOOP" --project "$PROJECT" describe --json` 查询。三项一致后，再复用 `requestId`、查询原 `runId` 或读取其产物。身份不一致时，回到原项目和引擎。
 
-用 `describe --profile core` 查看以下九项核心工具。其他组见[交互会话](studio.md#mcp-和-ci)、[运行时](runtime.md)与[移动设备](devices.md)。
+用 `describe --profile core` 查看以下核心工具。其他组见[交互会话](studio.md#mcp-和-ci)、[运行时](runtime.md)与[移动设备](devices.md)。
 
 - `apploop_doctor`
 - `apploop_describe`
@@ -77,6 +77,7 @@ iOS UI 断言失败的严格复验需要 `--fresh --parent-run ID --require-fix`
 - `apploop_run_report`
 - `apploop_run_cancel`
 - `apploop_artifact_read`
+- `apploop_review_list`、`apploop_review_show`、`apploop_review_image` 用于读取[画布走查卡](reviews.md)
 
 MCP 返回 JSON 对象。失败时，`error` 包含 `code` 和 `message`，`exitCode` 为整数。
 

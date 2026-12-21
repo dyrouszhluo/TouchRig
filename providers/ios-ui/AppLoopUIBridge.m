@@ -1,3 +1,4 @@
+#import "AppLoopInspection.h"
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #import <Network/Network.h>
@@ -35,6 +36,7 @@ static NSString *AppLoopEndpointObservation(void) {
 static NSString *const kAppLoopUIInputFile = @"apploop-ui.in";
 static NSString *const kAppLoopUIOutputFile = @"apploop-ui.out";
 static const NSUInteger kAppLoopPreviewLimit = 2 * 1024 * 1024;
+static const NSUInteger kAppLoopInspectionLimit = 3 * 1024 * 1024;
 
 static dispatch_data_t AppLoopPreviewData(NSData *bytes) {
     return dispatch_data_create(bytes.bytes, bytes.length, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
@@ -190,28 +192,34 @@ static BOOL AppLoopPreviewMatches(dispatch_data_t incoming, NSData *expected) {
         if (connection != self->_previewConnection) {
             return;
         }
-        if (error != nil || !AppLoopPreviewMatches(request, [@"J" dataUsingEncoding:NSASCIIStringEncoding])) {
+        BOOL inspect = AppLoopPreviewMatches(request, [@"F" dataUsingEncoding:NSASCIIStringEncoding]);
+        if (error != nil || (!inspect && !AppLoopPreviewMatches(request, [@"J" dataUsingEncoding:NSASCIIStringEncoding]))) {
             [self reconnectPreview:connection];
             return;
         }
         dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, 750 * NSEC_PER_MSEC);
         dispatch_async(dispatch_get_main_queue(), ^{
-            NSData *jpeg = dispatch_time(DISPATCH_TIME_NOW, 0) < deadline ? [self previewJPEG] : nil;
+            NSData *payload = nil;
+            if (dispatch_time(DISPATCH_TIME_NOW, 0) < deadline) {
+                UIWindow *window = [self primaryContentWindow];
+                payload = inspect ? AppLoopInspectWindow(window) : AppLoopWindowJPEG(window, nil, YES);
+            }
             dispatch_async(self->_previewQueue, ^{
                 if (connection == self->_previewConnection) {
-                    [self sendPreview:jpeg connection:connection];
+                    NSUInteger limit = inspect ? kAppLoopInspectionLimit : kAppLoopPreviewLimit;
+                    [self sendPreview:payload limit:limit connection:connection];
                 }
             });
         });
     });
 }
 
-- (void)sendPreview:(NSData *)jpeg connection:(nw_connection_t)connection {
-    NSUInteger size = jpeg.length <= kAppLoopPreviewLimit ? jpeg.length : 0;
+- (void)sendPreview:(NSData *)payload limit:(NSUInteger)limit connection:(nw_connection_t)connection {
+    NSUInteger size = payload.length <= limit ? payload.length : 0;
     uint32_t networkSize = CFSwapInt32HostToBig((uint32_t)size);
     NSMutableData *frame = [NSMutableData dataWithBytes:&networkSize length:sizeof(networkSize)];
     if (size > 0) {
-        [frame appendData:jpeg];
+        [frame appendData:payload];
     }
     nw_connection_send(connection, AppLoopPreviewData(frame), NW_CONNECTION_DEFAULT_MESSAGE_CONTEXT, true,
                        ^(nw_error_t error) {
@@ -226,45 +234,17 @@ static BOOL AppLoopPreviewMatches(dispatch_data_t incoming, NSData *expected) {
     });
 }
 
-- (NSData *)previewJPEG {
-    if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) {
-        return nil;
-    }
+- (UIWindow *)primaryContentWindow {
     UIWindow *primary = nil;
-    for (UIWindow *window in [self visibleWindows]) {
-        if (window.rootViewController.viewIfLoaded.window != window ||
-            (window.windowScene != nil && window.windowScene.activationState != UISceneActivationStateForegroundActive)) {
+    for (UIWindow *window in [self foregroundWindows]) {
+        if (window.rootViewController.viewIfLoaded.window != window) {
             continue;
         }
         if (primary == nil || (!primary.isKeyWindow && window.isKeyWindow)) {
             primary = window;
         }
     }
-    if (primary == nil) {
-        return nil;
-    }
-    // A foreground iPad scene can also contain non-content overlay windows.
-    // Composite only the app's selected content window in its own coordinates.
-    CGRect viewport = primary.bounds;
-    if (CGRectIsEmpty(viewport) || CGRectIsInfinite(viewport)) {
-        return nil;
-    }
-    CGFloat scale = MIN(1.0, MIN(1200.0 / viewport.size.width, 850.0 / viewport.size.height));
-    CGSize size = CGSizeMake(ceil(viewport.size.width * scale), ceil(viewport.size.height * scale));
-    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
-    format.scale = 1.0;
-    format.opaque = YES;
-    format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
-    __block BOOL drawn = NO;
-    NSData *jpeg = [renderer JPEGDataWithCompressionQuality:0.72 actions:^(UIGraphicsImageRendererContext *context) {
-        [UIColor.blackColor setFill];
-        [context fillRect:(CGRect){CGPointZero, size}];
-        CGContextScaleCTM(context.CGContext, scale, scale);
-        CGContextTranslateCTM(context.CGContext, -viewport.origin.x, -viewport.origin.y);
-        drawn = [primary drawViewHierarchyInRect:viewport afterScreenUpdates:YES];
-    }];
-    return drawn ? jpeg : nil;
+    return primary;
 }
 
 - (NSString *)documentsDirectory {
@@ -321,7 +301,14 @@ static BOOL AppLoopPreviewMatches(dispatch_data_t incoming, NSData *expected) {
     }
 
     dispatch_async(dispatch_get_main_queue(), ^{
-        NSDictionary *response = [self handleAction:action target:target requestId:requestId];
+        NSDictionary *response;
+        if ([action isEqualToString:@"tapPoint"] || [action isEqualToString:@"swipe"]) {
+            NSString *error = AppLoopPerformCoordinateAction([self primaryContentWindow], action, request);
+            response = @{@"id": requestId, @"ok": error == nil ? @YES : @NO, @"visible": @[],
+                         @"error": error != nil ? error : NSNull.null};
+        } else {
+            response = [self handleAction:action target:target requestId:requestId];
+        }
         dispatch_async(self->_pollQueue, ^{
             [self writeResponse:response toPath:outPath];
             self->_processing = NO;

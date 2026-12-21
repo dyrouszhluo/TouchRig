@@ -102,6 +102,7 @@ class Worker:
         self.media = record["session"]["media"]
         self.source_error = None
         self.launch = self.exit_error = None
+        self.app_target = None
         self.pencil = {}
         self.lab = {}
         self.ink_deadline = 0.0
@@ -161,6 +162,7 @@ class Worker:
                     raise SessionError("AMBIGUOUS_TARGET", "Select an Xcode container and scheme.")
                 path, scheme = targets[0]["path"], targets[0]["scheme"]
             check_project_path(project, path)
+            self.app_target = {"path": path, "scheme": scheme}
             result = build(project, path, scheme, self.work / "derived", cancelled=self.cancelled)
             if not result["ok"]:
                 code = result.get("exitCode")
@@ -446,7 +448,10 @@ class Worker:
 
     def _reply(self, conn, action, args):
         try:
-            if action == "_native_lldb" and isinstance(args, dict) and args.get("sessionId") == self.session_id:
+            if action in ("_review_freeze", "_review_gesture"):
+                from .review_capture import ios_worker
+                reply = ios_worker(self, action, args)
+            elif action == "_native_lldb" and isinstance(args, dict) and args.get("sessionId") == self.session_id:
                 self.check_app()
                 reply = ok(**self.debugger.local(args.get("command")))
                 self.publish()
@@ -503,7 +508,7 @@ class Worker:
         stack.callback(self.debugger.close)
         environment.update(APPLOOP_STREAM_PORT=str(self.stream.port), APPLOOP_STREAM_KEY=self.stream.key)
         self.stage("launching", "Launching the simulator app.", bundleId=bundle,
-                   deviceKey=_key("simulator", self.device.udid), provenance=provenance)
+                   deviceKey=_key("simulator", self.device.udid), provenance=provenance, app=self.app_target)
         started = time.time()
         launch_flags = {"wait_for_debugger": True} if self.params.get("debug") else {}
         app_pid = self.device.launch(bundle, environment, dylibs, **launch_flags)

@@ -1,6 +1,7 @@
 """Smoke checks for a local Debug iOS Simulator app."""
 
 from contextlib import ExitStack
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -183,6 +184,12 @@ def allow_fallback(steps, driver):
     )
 
 
+def timeline_evidence(report):
+    """Bind the smoke timeline to the installed build and configured case."""
+    return {"startedAt": report["startedAt"], "specDigest": report["acceptance"]["specDigest"],
+            "bundleId": report["inputs"]["bundleId"], "provenance": report["provenance"]}
+
+
 def _check_cancelled(cancelled):
     if cancelled():
         raise InterruptedError
@@ -295,6 +302,7 @@ def execute(project, scenario, variant, work, cancelled, progress):
     report = {
         "scenario": scenario, "outcome": "passed", "exitCode": 0, "cleanup": "complete",
         "failure": None, "assertions": [], "inputs": {},
+        "startedAt": time.time_ns() // 1_000_000,
         "unverified": ["Physical device behavior", "Backend and network behavior",
                        "UI behavior outside the configured checks"],
     }
@@ -364,6 +372,7 @@ def execute(project, scenario, variant, work, cancelled, progress):
             _check_cancelled(cancelled)
             event("installing")
             documents = simulator.install(app, bundle)
+            report["inputs"]["bundleId"] = bundle
             if any(action == "coldRestart" for action, _ in steps):
                 original_container = documents.parent.resolve(strict=True)
                 original_identity = original_container.stat()
@@ -552,9 +561,14 @@ def execute(project, scenario, variant, work, cancelled, progress):
     if report["failure"]:
         # A bare "code" in a timeline may be a private login code.
         events[-1]["failureCode"] = report["failure"]["code"]
+    if report["outcome"] in ("passed", "failed") and "bundleId" in report["inputs"]:
+        events[-1]["evidence"] = timeline_evidence(report)
     try:
-        reports.write_events(artifacts / "timeline.jsonl", events)
+        timeline = artifacts / "timeline.jsonl"
+        reports.write_events(timeline, events)
+        report["timelineDigest"] = sha256(timeline.read_bytes()).hexdigest()
     except OSError:
         if report["exitCode"] == 0:
             fail("timeline_write", "Could not write the smoke timeline", 4)
+    report["finishedAt"] = time.time_ns() // 1_000_000
     return report

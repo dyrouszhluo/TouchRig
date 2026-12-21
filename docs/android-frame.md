@@ -1,0 +1,13 @@
+# Android walkthrough frames
+
+Walkthrough frames and coordinate gestures use the primary display of a project-owned Android emulator. The caller must hold the project lease while sampling a frame or dispatching a gesture. A supplied package must match the owner of the foreground application window. A frame request without a package uses the application WindowManager reports as foreground.
+
+`freeze(serial, package=None)` returns a PNG as bare base64, its pixel dimensions, the verified package, and an epoch-millisecond capture time. Build evidence includes the Android release and installed package version when available. `appDigest`, when present, is the SHA-256 of the installed base APK reported by ADB for that package and Android user. Split APKs are outside the digest.
+
+`verifiedWindow` means WindowManager agreed on the foreground window, display geometry, and rotation around the screenshot, and UIAutomator produced matching hierarchy samples around it. The PNG and hierarchy come from separate Android APIs. Changes between samples can be missed, including pixel changes outside the accessibility tree. When the hierarchy changes while the window remains verified, `imageOnly` carries the PNG and an empty node list. Missing window or privacy evidence causes a frame error.
+
+Each node has a frame-local index, an optional parent index, widget class, pixel bounds in `[left, top, right, bottom]` order, and clickable, enabled, and scrollable flags. A node can include a package-qualified resource ID and short label from a read-only widget. Android reports the visible text without indicating whether the app authored it as a static string. Content descriptions and editable values are omitted. The tree contains up to 350 nodes and signals when the limit was reached.
+
+Capture fails if Android reports a secure window, password field, filled editable field, or another app over the selected window. Standard System UI chrome can appear in the PNG. Controls drawn entirely by the app can be absent from UIAutomator, so use the walkthrough only on authorized test screens. Image and hierarchy are returned to the local caller.
+
+`gesture(serial, package, args)` accepts `tapPoint` with `x` and `y`, and `swipe` with `x`, `y`, `endX`, and `endY`. Coordinates range from 0 to 1 over the full display. The target must stay inside the foreground window's verified interior, outside system bars and reserved display edges. Swipes use a straight path and a fixed 300 ms duration. `activated` reports successful ADB dispatch. The next frame can verify the app's response. Window checks sample Android immediately before dispatch, so a concurrent outside action can still move focus.

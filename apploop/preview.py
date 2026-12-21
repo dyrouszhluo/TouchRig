@@ -2,16 +2,29 @@
 
 from __future__ import annotations
 
+import base64
 import hmac
+import json
+import re
 import secrets
 import socket
 import struct
 import time
+import unicodedata
 
 _FRAME_LIMIT = 2 * 1024 * 1024
+_INSPECTION_LIMIT = 3 * 1024 * 1024
+_NODE_LIMIT = 350
+_VIEWPORT_LIMIT = 16384
 _CAPTURE_TIMEOUT = 1.25
 _HANDSHAKE_TIMEOUT = 0.15
 _POLL = 0.05
+_IDENTIFIER = re.compile(
+    r"(?!(?:[A-Fa-f0-9]{16,}|[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12})\Z)"
+    r"[A-Za-z_][A-Za-z_0-9.-]{0,79}"
+)
+_FRAME_KEYS = {"mimeType", "data", "width", "height", "unit", "nodes", "truncated", "consistency", "capturedAt"}
+_NODE_KEYS = {"index", "parent", "class", "bounds", "clickable", "enabled", "scrollable"}
 
 
 def _remaining(deadline, cancelled):
@@ -36,6 +49,107 @@ def _receive(conn, size, deadline, cancelled):
             raise ConnectionError
         view = view[count:]
     return bytes(data)
+
+
+def _is_jpeg(frame):
+    return frame.startswith(b"\xff\xd8\xff") and frame.endswith(b"\xff\xd9")
+
+
+def _validate_preview(frame):
+    if not _is_jpeg(frame):
+        raise ValueError
+    return frame
+
+
+def _bounded_jpeg(frame):
+    """Read dimensions from the SOF0/SOF2 marker emitted by UIKit."""
+    if not _is_jpeg(frame):
+        return False
+    offset = 2
+    while offset + 4 <= len(frame) and frame[offset] == 0xFF:
+        marker = frame[offset + 1]
+        if marker == 0xFF:
+            offset += 1
+            continue
+        if marker in (0, 0xD8, 0xD9, 0xDA):
+            break
+        size, = struct.unpack_from("!H", frame, offset + 2)
+        if size < 2 or offset + 2 + size > len(frame):
+            break
+        if marker in (0xC0, 0xC2) and size >= 8:
+            height, width = struct.unpack_from("!HH", frame, offset + 5)
+            return 0 < width <= 1200 and 0 < height <= 850
+        offset += 2 + size
+    return False
+
+
+def _number(value, maximum):
+    return type(value) in (int, float) and 0 <= value <= maximum
+
+
+def _plain_text(value, limit):
+    return (
+        isinstance(value, str) and 0 < len(value) <= limit
+        and all(unicodedata.category(char) not in ("Cc", "Cf", "Cs", "Zl", "Zp") for char in value)
+    )
+
+
+def _unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+
+def _validate_inspection(payload):
+    record = json.loads(payload.decode("utf-8"), object_pairs_hook=_unique_object)
+    if not isinstance(record, dict) or record.keys() != _FRAME_KEYS:
+        raise ValueError
+    width, height = record["width"], record["height"]
+    captured_at = record["capturedAt"]
+    if (
+        record["mimeType"] != "image/jpeg" or record["unit"] != "pt" or record["consistency"] != "sameTurn"
+        or not _number(width, _VIEWPORT_LIMIT) or width == 0
+        or not _number(height, _VIEWPORT_LIMIT) or height == 0
+        or type(captured_at) is not int or not 0 < captured_at < 2**53
+        or type(record["truncated"]) is not bool
+    ):
+        raise ValueError
+    nodes = record["nodes"]
+    if not isinstance(nodes, list) or not 1 <= len(nodes) <= _NODE_LIMIT:
+        raise ValueError
+    for index, node in enumerate(nodes):
+        if not isinstance(node, dict) or node.keys() - {"identifier", "label"} != _NODE_KEYS:
+            raise ValueError
+        parent = node["parent"]
+        valid_parent = parent is None if index == 0 else type(parent) is int and 0 <= parent < index
+        if (
+            type(node["index"]) is not int or node["index"] != index or not valid_parent
+            or not _plain_text(node["class"], 160)
+            or any(type(node[key]) is not bool for key in ("clickable", "enabled", "scrollable"))
+        ):
+            raise ValueError
+        bounds = node["bounds"]
+        if (
+            not isinstance(bounds, list) or len(bounds) != 4
+            or not all(_number(value, limit) for value, limit in zip(bounds, (width, height, width, height)))
+            or not (bounds[0] < bounds[2] and bounds[1] < bounds[3])
+            or (index == 0 and bounds != [0, 0, width, height])
+        ):
+            raise ValueError
+        if "identifier" in node:
+            identifier = node["identifier"]
+            if not isinstance(identifier, str) or not _IDENTIFIER.fullmatch(identifier):
+                raise ValueError
+        if "label" in node and not _plain_text(node["label"], 96):
+            raise ValueError
+    encoded = record["data"]
+    if not isinstance(encoded, str) or len(encoded) > 4 * ((_FRAME_LIMIT + 2) // 3):
+        raise ValueError
+    jpeg = base64.b64decode(encoded, validate=True)
+    if len(jpeg) > _FRAME_LIMIT or not _bounded_jpeg(jpeg):
+        raise ValueError
+    return record
 
 
 class Preview:
@@ -97,24 +211,31 @@ class Preview:
                 if self._peer is not conn:
                     conn.close()
 
-    def capture(self, cancelled):
+    def _request(self, opcode, limit, minimum, validate, unavailable, cancelled):
         deadline = time.monotonic() + _CAPTURE_TIMEOUT
         try:
             self._connect(deadline, cancelled)
             self._peer.settimeout(_remaining(deadline, cancelled))
-            self._peer.sendall(b"J")
+            self._peer.sendall(opcode)
             size, = struct.unpack("!I", _receive(self._peer, 4, deadline, cancelled))
             if size:
-                if not 5 <= size <= _FRAME_LIMIT:
+                if not minimum <= size <= limit:
                     raise ValueError
-                frame = _receive(self._peer, size, deadline, cancelled)
-                if frame.startswith(b"\xff\xd8\xff") and frame.endswith(b"\xff\xd9"):
-                    _remaining(deadline, cancelled)
-                    return frame
-                raise ValueError
+                result = validate(_receive(self._peer, size, deadline, cancelled))
+                _remaining(deadline, cancelled)
+                return result
         except InterruptedError:
             self._disconnect()
             raise
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             self._disconnect()
-        raise RuntimeError("The app preview is unavailable.")
+        raise RuntimeError(unavailable)
+
+    def capture(self, cancelled):
+        return self._request(b"J", _FRAME_LIMIT, 5, _validate_preview, "The app preview is unavailable.", cancelled)
+
+    def freeze(self, cancelled):
+        """Read one bounded JPEG and hierarchy captured in one app main-queue turn."""
+        return self._request(
+            b"F", _INSPECTION_LIMIT, 1, _validate_inspection, "The app inspection frame is unavailable.", cancelled
+        )

@@ -245,6 +245,7 @@ function newEntry(device) {
       event.preventDefault();
     }
   });
+  entry.img.addEventListener("load", () => review.markLive(device, entry));
   entries.set(device.key, entry);
   world.append(node);
   return entry;
@@ -274,13 +275,18 @@ function renderDevice(device) {
   drawInk(device);
 }
 function renderPreview(device, entry) {
-  if (inventory.accepts(device)) return inventory.preview(device, entry);
+  if (inventory.accepts(device)) {
+    inventory.preview(device, entry);
+    review.markLive(device, entry);
+    return;
+  }
   const state = previewState.get(device.session?.id);
   const permitted = online && live(device) && device.session.allowPreview;
   const url = permitted ? state?.url : null;
   if (url && entry.img.getAttribute("src") !== url) entry.img.src = url;
   if (!url && entry.img.hasAttribute("src")) entry.img.removeAttribute("src");
   entry.img.hidden = !url;
+  review.markLive(device, entry);
   const running = live(device);
   entry.art.hidden = running;
   entry.empty.hidden = !running || !!url;
@@ -347,7 +353,7 @@ function viewMargins() {
   return {
     left: small ? 26 : viewport.clientWidth < 675 ? 62 : 80,
     right: small ? 15 : viewport.clientWidth < 675 ? 22 : 51,
-    top: small ? 44 : viewport.clientHeight < 500 ? 54 : 77,
+    top: review.annotating() ? 85 : small ? 47 : viewport.clientHeight < 500 ? 60 : 77,
     bottom: small ? 60 : viewport.clientHeight < 500 ? 64 : 90
   };
 }
@@ -458,7 +464,7 @@ async function refreshPreview(device, state) {
       return;
     }
     const ratio = test.naturalWidth / test.naturalHeight;
-    if (Number.isFinite(ratio) && ratio > .23 && ratio < 4 && device.ratio !== ratio) {
+    if (!review.holds(device) && Number.isFinite(ratio) && ratio > .23 && ratio < 4 && device.ratio !== ratio) {
       resizeDevice(device, ratio);
     }
     if (state.url) URL.revokeObjectURL(state.url);
@@ -504,7 +510,7 @@ function previewTick() {
     wanted.add(id);
     if (!previewState.has(id)) previewState.set(id, { ctrl: null, url: null, error: "", next: 0 });
     const state = previewState.get(id);
-    if (!state.ctrl && Date.now() >= state.next) refreshPreview(device, state);
+    if (!review.holds(device) && !state.ctrl && Date.now() >= state.next) refreshPreview(device, state);
   }
   for (const [id, state] of previewState) if (!wanted.has(id)) {
     previewClear(state);
@@ -973,8 +979,9 @@ function renderInspector() {
   const device = chosen();
   $("inspector-empty").hidden = !!device;
   const attached = inventory.accepts(device);
-  $("device-inspector").hidden = !device || attached;
-  $("attached-inspector").hidden = !attached;
+  const reviewing = review.render(device);
+  $("device-inspector").hidden = reviewing || !device || attached;
+  $("attached-inspector").hidden = reviewing || !attached;
   syncRuntimeStream(attached ? null : device);
   if (!attached) inventory.syncRuntime(null);
   if (padPairing && (!live(device) || device.session.id !== padPairing.sessionId)) closePad();
@@ -2033,6 +2040,7 @@ function endHover(device) {
 }
 
 function setMode(next) {
+  if (next === "pencil" && !review.pencilMode()) return;
   if (mode !== next) endHover(chosen());
   mode = next;
   viewport.classList.toggle("mode-hand", mode === "hand");
@@ -2146,6 +2154,7 @@ function startPointer(event) {
     const pair = pointerPair();
     gesture = { kind: "pinch", ...pair, zoom, wx: (pair.x - tx) / zoom, wy: (pair.y - ty) / zoom };
     if (prior?.kind === "draw") releaseStroke(prior, null, true);
+    if (prior?.kind === "mark") review.redraw();
     autoFrame = false;
     inspectorPreview = null;
     return;
@@ -2162,6 +2171,13 @@ function startPointer(event) {
   }
   node.focus({ preventScroll: true });
   selectDevice(device.key);
+  if (mode === "select" && event.target.closest(".device-screen")) {
+    const interaction = review.begin(device, event);
+    if (interaction !== undefined) {
+      gesture = interaction && { ...interaction, id: event.pointerId };
+      return;
+    }
+  }
   if (mode === "pencil" && event.target.closest(".device-screen")) {
     const area = pencilCanvas(device);
     if (!area) {
@@ -2200,6 +2216,10 @@ function movePointer(event) {
   if (gesture.id !== event.pointerId) return;
   if (gesture.kind === "draw") {
     moveStroke(event);
+    return;
+  }
+  if (gesture.kind === "input" || gesture.kind === "mark") {
+    review.move(gesture, event);
     return;
   }
 
@@ -2241,6 +2261,7 @@ function endPointer(event) {
     const cancelled = event.type !== "pointerup";
     releaseStroke(previous, cancelled ? null : event, cancelled);
   }
+  if (previous.kind === "input" || previous.kind === "mark") review.finish(previous, event);
   if (previous.kind === "device") {
     if (previous.moved) save();
     else if (event.type === "pointerup" && narrow.matches) setInspector(true, previous.device);
@@ -2374,6 +2395,13 @@ function fitCanvas() {
 
 function wire() {
   const click = (id, execute) => $(id).addEventListener("click", execute);
+  const openVirtualPencil = () => {
+    if (!review.pencilMode()) return;
+    renderInspector();
+    previewTick();
+    virtualPencil.open();
+  };
+  review.wire();
   click("connection", connect);
   click("lab-end", endMobileLab);
   const labDialog = $("lab-check-dialog");
@@ -2404,7 +2432,7 @@ function wire() {
   click("stop-source", () => applySource(true));
   click("permissions", checkPermissions);
   click("pencil-mode", () => setMode(mode === "pencil" ? "select" : "pencil"));
-  for (const id of ["mouse-pencil", "pencil-open"]) click(id, () => virtualPencil.open());
+  for (const id of ["mouse-pencil", "pencil-open"]) click(id, openVirtualPencil);
   for (const action of ["test", "clear", "undo"]) click(`pencil-${action}`, () => pencilAction(action));
   click("pad-open", openPad);
   click("pad-close", closePad);
@@ -2609,14 +2637,23 @@ function wire() {
       case " ": event.preventDefault(); space = true; viewport.classList.add("space-pan"); break;
       case "v": setMode("select"); break;
       case "h": setMode("hand"); break;
-      case "p": if (event.shiftKey) virtualPencil.open(); else setMode("pencil"); break;
+      case "p": if (event.shiftKey) openVirtualPencil(); else setMode("pencil"); break;
       case "f": fitCanvas(); break;
       case "0": zoomAt(1); break;
       case "?": $("help-dialog").showModal(); break;
     }
   });
   const releaseSpace = () => { space = false; viewport.classList.remove("space-pan"); };
-  window.addEventListener("blur", () => { releaseSpace(); interruptPencil(); });
+  window.addEventListener("blur", () => {
+    releaseSpace();
+    interruptPencil();
+    if (gesture?.kind !== "input" && gesture?.kind !== "mark") return;
+    const {id} = gesture;
+    gesture = null;
+    pointers.delete(id);
+    if (viewport.hasPointerCapture(id)) viewport.releasePointerCapture(id);
+    review.redraw();
+  });
   document.addEventListener("keyup", event => { if (event.key === " ") releaseSpace(); });
   narrow.addEventListener("change", () => {
     if (arrangeTemplates()) render();

@@ -16,7 +16,7 @@ import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, studio_layout
+from . import __version__, review, studio_layout
 from .studio_lab import MobileLab
 from .core import Engine
 from .inventory import STUDIO_TOOLS
@@ -26,6 +26,8 @@ from .session_protocol import DIGEST, PREVIEW_LIMIT, REQUEST_LIMIT, REQUIRED, SE
 ROOT = Path(__file__).resolve().parents[1]
 _ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/review.js": ("review.js", "text/javascript; charset=utf-8"),
+    "/review.css": ("review.css", "text/css; charset=utf-8"),
     "/evidence.js": ("evidence.js", "text/javascript; charset=utf-8"),
     "/evidence.css": ("evidence.css", "text/css; charset=utf-8"),
     "/inventory.js": ("inventory.js", "text/javascript; charset=utf-8"),
@@ -190,7 +192,7 @@ class _StudioRequest(BaseHTTPRequestHandler):
             return
         action = self.path[len("/api/"):]
         lab = self.server.lab
-        known = (action in REQUIRED or action in STUDIO_TOOLS or action in ("layout", "pad")
+        known = (action in REQUIRED or action in review.STUDIO or action in STUDIO_TOOLS or action in ("layout", "pad")
                  or lab and action in ("lab_check", "lab_end"))
         if not self.path.startswith("/api/") or not known:
             self._not_found()
@@ -227,7 +229,7 @@ class _StudioRequest(BaseHTTPRequestHandler):
             return
         # Keep taps and RuntimeKit actions in a second tab from changing the
         # test accounts while the same pair is running a regression.
-        editing = lab and action in ("lab_check", "android_tap", "tap", "runtime")
+        editing = lab and action in ("lab_check", "android_tap", "tap", "runtime", "review_gesture", "review_freeze")
         if editing and not lab.edits.acquire(blocking=False):
             self._error(409, "LAB_BUSY", "演示设备正在执行另一个操作。", 3)
             return
@@ -239,6 +241,10 @@ class _StudioRequest(BaseHTTPRequestHandler):
                 result = lab.devices(self.server.engine)
             elif lab and action == "lab_check":
                 result = lab.check(self.server.engine, args)
+            elif action in review.STUDIO:
+                if lab and "serial" in args and action in ("review_freeze", "review_gesture"):
+                    args = {**args, "package": "dev.apploop.androidlab"}
+                result = review.studio_call(self.server.engine, action, args)
             elif action in STUDIO_TOOLS:
                 result = self.server.engine.call("apploop_" + action, args)
             else:

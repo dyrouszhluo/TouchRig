@@ -40,5 +40,6 @@ xcrun --sdk iphonesimulator clang \
     -framework Network \
     -framework UIKit \
     -framework CoreGraphics \
+    -framework QuartzCore \
     -o "$OUT" \
-    "$SRC"
+    "$SRC" "$SCRIPT_DIR/AppLoopInspection.m"

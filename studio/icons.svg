@@ -8,6 +8,8 @@
   <symbol id="minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
   <symbol id="panel" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M15 5v14"/></symbol>
   <symbol id="cursor" viewBox="0 0 24 24"><path d="m6 3 12.2 10-6 .9-2.9 5.4z"/></symbol>
+  <symbol id="inspect" viewBox="0 0 24 24"><path d="M8 4H4v4m12-4h4v4m0 8v4h-4m-8 0H4v-4"/><circle cx="12" cy="12" r="3.5"/></symbol>
+  <symbol id="lasso" viewBox="0 0 24 24"><path d="M8.6 18C4.8 17.3 3 15 3 12.4c0-4.2 4-7.4 9.1-7.4S21 8 21 12.2c0 4.1-4.8 6.3-9.1 5.6-3.5-.5-5.5-2.1-5.5-3.6 0-1.2 1-1.8 2-1.8 1.6 0 2.5 1.4 2.5 2.9 0 3.1-1.4 4.7-3.4 5.4"/></symbol>
   <symbol id="hand" viewBox="0 0 24 24"><path d="M8.5 12V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v5-2.5a1.5 1.5 0 0 1 3 0V14c0 4.3-2.8 7-6.4 7h-1.3c-2.4 0-4.1-1.3-5.4-3.1l-3.1-4.1a1.6 1.6 0 0 1 2.4-2.1l1.8 1.9z"/></symbol>
   <symbol id="pencil" viewBox="0 0 24 24"><path d="m5 15.8-.9 4.1 4.1-.9L19.7 7.5a1.6 1.6 0 0 0 0-2.3l-.9-.9a1.6 1.6 0 0 0-2.3 0L5 15.8zm9.5-9.4 3.2 3.2M5.2 15.7l3.1 3.1"/></symbol>
   <symbol id="fit" viewBox="0 0 24 24"><path d="M8 4H4v4m12-4h4v4m0 8v4h-4m-8 0H4v-4"/><rect x="8" y="8" width="8" height="8" rx=".7"/></symbol>

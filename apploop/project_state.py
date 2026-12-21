@@ -561,5 +561,16 @@ def project_state(project: Path, home: Path, profile: str) -> dict:
         next_item = next((item for source in ("sessions", "runnerJobs", "deliveries")
                           for item in result.get(source, ()) if "nextAction" in item), None)
         result["nextAction"] = next_item["nextAction"] if next_item else _action("verify_remaining")
+    if project_opened and visible(profile, "apploop_review_list") and (home / project_key / "reviews").exists():
+        from . import review
+        from .extension_api import Fault
+        try:
+            cards, more = review.inbox(home / project_key, profile)
+            if cards:
+                result["reviewInbox"] = cards
+                budget.truncated |= more
+        except (Fault, OSError, ValueError, KeyError):
+            result["blockers"].append({"source": "reviews", "status": "unavailable",
+                                       "nextAction": _action("inspect_local_state")})
     result["truncated"] = budget.truncated
     return result
