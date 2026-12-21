@@ -1,6 +1,6 @@
-"""Transport for the opted-in Android RuntimeKit Debug file bridge."""
+"""Durable operation receipts for Android RuntimeKit streams and legacy mailboxes."""
 
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, ExitStack
 import fcntl
 import hashlib
 import json
@@ -103,6 +103,8 @@ def _public(reply):
 
 
 def _result(result):
+    if result.get("error") == "ANDROID_RUNTIME_UNCONFIRMED":
+        raise Fault("ANDROID_RUNTIME_UNCONFIRMED", "No reliable receipt. Inspect state before another action.", 4)
     if "error" in result:
         raise Fault(result["error"], "The Android Debug app rejected the runtime request.", 4)
     return result
@@ -126,7 +128,7 @@ def _shared_lock(home, serial, package, deadline):
         yield
 
 
-def _exchange(home, serial, package, lease_id, packet, timeout=8):
+def _exchange(home, serial, package, lease_id, packet, timeout=8, *, stream_only=False):
     request_id = packet["id"]
     encoded = _encode(packet)
     if len(encoded) > _REQUEST_LIMIT:
@@ -137,7 +139,7 @@ def _exchange(home, serial, package, lease_id, packet, timeout=8):
     directory = Path(home).resolve() / "android"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with _shared_lock(home, serial, package, deadline), closing(
-            sqlite3.connect(directory / "runtime.sqlite3", timeout=3)) as database:
+            sqlite3.connect(directory / "runtime.sqlite3", timeout=3)) as database, ExitStack() as locks:
         database.execute(
             "CREATE TABLE IF NOT EXISTS receipts ("
             "target TEXT, id TEXT, fingerprint TEXT NOT NULL, result TEXT, PRIMARY KEY(target, id))"
@@ -149,6 +151,37 @@ def _exchange(home, serial, package, lease_id, packet, timeout=8):
                         "This Android runtime request ID already names a different operation.", 2)
         if entry and entry[1] is not None:
             return _result(json.loads(entry[1]))
+        from .android_stream import _ownership, rpc, rpc_directory
+        folder = rpc_directory(home, serial, package, lease_id)
+        if stream_only and folder is None:
+            raise Fault("ANDROID_STREAM_UNAVAILABLE", "The Android SDK stream ended before dispatch.", 3)
+        if folder is not None:
+            if entry:
+                # An outstanding mailbox command must not be replayed via RPC.
+                raise Fault("ANDROID_RUNTIME_BUSY", "Inspect the previous mailbox request first.", 3)
+            # A durable tombstone survives a lost reply or client termination. Never
+            # reissue a possible write, even after closing the stream or restarting.
+            database.execute("INSERT INTO receipts VALUES (?, ?, ?, ?)",
+                             (target, request_id, fingerprint,
+                              _encode({"error": "ANDROID_RUNTIME_UNCONFIRMED"}).decode()))
+            database.commit()
+            try:
+                result = rpc(folder, packet)
+            except Fault as error:
+                # A negative SDK reply is conclusive. Keep it replayable with
+                # the same public error code as the legacy mailbox. Transport
+                # failures keep the unconfirmed marker instead.
+                code = error.code.removeprefix("RUNTIME_")
+                if not error.code.startswith("RUNTIME_") or code not in _RUNTIME_ERRORS:
+                    raise
+                result = {"error": code}
+            database.execute("UPDATE receipts SET result = ? WHERE target = ? AND id = ?",
+                             (_encode(result).decode(), target, request_id))
+            database.commit()
+            return _result(result)
+        # Another project's connected SDK must never receive a competing
+        # mailbox action via --allow-device on the same target.
+        locks.enter_context(_ownership(home, serial, package))
         while time.monotonic() < deadline:
             ready = _read(serial, package, "ready", deadline, 4096)
             if ready and type(ready.get("version")) is int and ready["version"] == 1:
@@ -196,11 +229,16 @@ def handle(name, args, project, home):
     operation = args.get("operation")
     try:
         params = validate_params("runtime", operation, args.get("params", {}))
-        with _target(Leases(home), args) as serial:
-            result = _exchange(home, serial, package, args.get("leaseId"),
-                               {"id": request_id, "action": operation, "params": params})
-            return {"platform": "android", "serial": serial, "package": package,
-                    "operation": operation, "requestId": request_id, **result}
+        from .android_stream import existing
+        packet = {"id": request_id, "action": operation, "params": params}
+        if existing(home, args, package):
+            serial = args["serial"]
+            result = _exchange(home, serial, package, args.get("leaseId"), packet, stream_only=True)
+        else:
+            with _target(Leases(home), args) as serial:
+                result = _exchange(home, serial, package, args.get("leaseId"), packet)
+        return {"platform": "android", "serial": serial, "package": package,
+                "operation": operation, "requestId": request_id, **result}
     except SessionError as error:
         raise Fault(error.code, str(error), error.exit_code) from None
     except (OSError, sqlite3.Error):

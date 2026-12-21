@@ -76,6 +76,9 @@ class MobileLab:
                     and SESSION_ID.fullmatch(args["requestId"]) is not None)
         if action == "layout":
             return True
+        if action == "android_stream":
+            return args == {"serial": self.serial, "leaseId": self.lease, "operation": "snapshot",
+                            "package": "dev.apploop.androidlab"}
         if action in ("android_snapshot", "android_preview", "android_tap"):
             return (args.get("serial") == self.serial and args.get("leaseId") == self.lease
                     and "allowDevice" not in args and (action != "android_tap"
@@ -85,4 +88,4 @@ class MobileLab:
         if action == "source":
             return (args.get("camera") in ("off", "synthetic") and
                     args.get("microphone") in ("off", "synthetic") and not args.get("allowDevice"))
-        return action in ("events", "status", "pencil", "runtime", "gatt", "gallery", "tap", "snapshot", "preview")
+        return action in ("events", "status", "stream", "pencil", "runtime", "gatt", "gallery", "tap", "snapshot", "preview")

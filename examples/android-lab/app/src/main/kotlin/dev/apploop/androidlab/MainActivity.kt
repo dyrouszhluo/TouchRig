@@ -35,7 +35,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        RuntimeBootstrap.detach()
+        RuntimeBootstrap.detach(this)
         super.onDestroy()
     }
 

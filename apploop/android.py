@@ -35,7 +35,7 @@ TOOLS = [
          {"leaseId": _STRING}, ("leaseId",)),
     _target_tool("install", "Install a project APK on the selected Android target.", {"apk": _STRING}, ("apk",)),
     _target_tool("start", "Start an explicit Android activity.",
-                 {"component": _STRING, "runtime": _BOOLEAN}, ("component",)),
+                 {"component": _STRING, "runtime": _BOOLEAN, "stream": _BOOLEAN}, ("component",)),
     _target_tool("stop", "Force-stop an explicit Android package.", {"package": _STRING}, ("package",)),
     _target_tool("snapshot", "Return the Android UI hierarchy with text and content descriptions removed.",
                  {"package": _STRING}),
@@ -103,9 +103,9 @@ def _action(serial, args, project, name):
         result = {"installed": True, "apk": args["apk"]}
     elif name == "start":
         component = _match(args.get("component"), _COMPONENT, "activity component")
-        runtime = args.get("runtime", False)
-        if type(runtime) is not bool:
+        if any(type(args.get(key, False)) is not bool for key in ("runtime", "stream")):
             raise Fault("INVALID_ARGUMENTS", "Invalid Android runtime launch option.", 2)
+        runtime = args.get("runtime", False) or args.get("stream", False)
         extras = ("--ez", "apploopRuntime", "true") if runtime else ()
         status, output = adb("shell", "am", "start", "-W", "-n", component, *extras,
                              serial=serial, timeout=45)
@@ -163,7 +163,8 @@ def handle(name, args, project, home):
     leases = Leases(home)
     name = name.removeprefix("android_")
     if name == "devices":
-        return {"platform": "android", "devices": leases.discover()}
+        from .android_stream import inventory
+        return {"platform": "android", "devices": inventory(home, leases.discover())}
     if name == "avds":
         return {"platform": "android", "avds": avds()}
     if name == "emulator_start":
@@ -171,8 +172,15 @@ def handle(name, args, project, home):
     if name == "emulator_stop":
         return leases.stop(args.get("leaseId"))
     with _target(leases, args) as serial:
+        if name == "stop":
+            from .android_stream import disconnect
+            disconnect(home, serial, _match(args.get("package"), PACKAGE, "package name"), args.get("leaseId"))
         if name in ("install", "start", "stop"):
             result = _action(serial, args, project, name)
+            if name == "start" and args.get("stream"):
+                from .android_stream import connect
+                package = args["component"].split("/")[0]
+                result["runtimeStream"] = connect(home, serial, package, args.get("leaseId"))
         elif name == "snapshot":
             package = args.get("package")
             if package is not None:

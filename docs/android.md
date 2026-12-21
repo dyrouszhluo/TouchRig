@@ -33,7 +33,9 @@ Add the Android RuntimeKit bridge to the app’s Debug build, then launch the ac
 
 Call `apploop_android_runtime` with the existing target arguments plus `package`, `operation`, and a fresh 32-character lowercase hexadecimal `requestId`. Use `inspect` to read registered Debug state, including route and login status. `perform`, `mock`, and `reset` use the RuntimeKit parameters registered by the app. Pass parameters in the optional `params` object.
 
-AppLoop sends requests through ADB into the opted-in Debug app’s private bridge directory and returns a filtered RuntimeKit snapshot. A repeated ID with identical arguments returns its existing receipt when available. If a request times out, retry with the same ID to check for its receipt. An in-flight request blocks new operations until the app acknowledges it. RuntimeKit results reflect app-registered test behavior.
+For live updates, launch the new Debug SDK with `stream: true` or use `apploop_android_stream` with `operation: "connect"` on an opted-in app. Use the same target and package with `snapshot`, `changes`, `wait`, and `disconnect`. The SDK uses a lease-specific ADB reverse route and an authenticated loopback connection. See the [live state guide](runtime-stream.md).
+
+Without a stream, the original ADB mailbox remains available. Both transports return filtered RuntimeKit data. Reusing an ID with identical arguments retrieves a confirmed receipt. When a live operation has an unknown outcome, inspect the app before attempting another action. A new ID would request a new operation.
 
 Run the host-side tests with `python3 -m unittest discover -s tests -p 'test_android.py' -v`. These tests start local process fakes, exercise macOS lease ownership and cleanup, and simulate ADB authorization, app commands, UI, and screenshots. To verify a real AVD, list profiles, start one, install and launch a project APK, read its hierarchy and preview, assert a known resource ID, then stop the lease.
 

@@ -138,6 +138,25 @@ class StudioHTTPTests(unittest.TestCase):
             self.assertEqual(self.request("POST", "/api/read", headers, "{}")[0], 404)
             call.assert_not_called()
 
+    def test_studio_only_reads_an_existing_android_runtime_on_a_project_lease(self):
+        headers = {**self.auth, "Content-Type": "application/json"}
+        lab = studio.MobileLab("a" * 32, "emulator-5554", "b" * 32, threading.Event())
+        snapshot = {"serial": lab.serial, "leaseId": lab.lease,
+                    "package": "dev.apploop.androidlab", "operation": "snapshot"}
+        def send(payload):
+            return self.request("POST", "/api/android_stream", headers, json.dumps(payload))[0]
+        with patch.object(self.engine, "call", return_value={"ok": True, "exitCode": 0}) as tool:
+            for action in ("connect", "disconnect", "wait", "changes"):
+                self.assertEqual(send({**snapshot, "operation": action}), 403)
+            self.assertEqual(send({**snapshot, "allowDevice": True}), 403)
+            self.assertEqual(send({**snapshot, "leaseId": None}), 403)
+            self.server.lab = lab
+            self.assertEqual(send({**snapshot, "serial": "emulator-5556"}), 403)
+            self.assertEqual(send({**snapshot, "package": "some.other.app"}), 403)
+            tool.assert_not_called()
+            self.assertEqual(send(snapshot), 200)
+            tool.assert_called_once_with("apploop_android_stream", snapshot)
+
     def test_mobile_demo_serves_only_its_own_targets_and_shuts_down_on_request(self):
         headers = {**self.auth, "Content-Type": "application/json"}
         self.assertEqual(404, self.request("POST", "/api/lab_end", headers, "{}")[0])

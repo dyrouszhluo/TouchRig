@@ -11,6 +11,7 @@ import socket
 import stat
 import sys
 import time
+import threading
 import uuid
 from contextlib import ExitStack
 from pathlib import Path
@@ -90,6 +91,10 @@ class Worker:
         self.docs = None
         self.docs_identity = None
         self.token = secrets.token_hex(32)
+        self.stream = None
+        self._legacy_ready = False
+        self._probe_after = 0.0
+        self.readers = threading.BoundedSemaphore(8)
         self.media = record["session"]["media"]
         self.source_error = None
         self.launch = self.exit_error = None
@@ -212,11 +217,25 @@ class Worker:
             if raw:
                 self.lab = count_fields(raw, LAB_FIELDS)
 
+    def _connection(self, result):
+        if result["state"] == "waiting":
+            if not self._legacy_ready and time.monotonic() >= self._probe_after:
+                from .runtime_bridge import legacy_ready
+                self._legacy_ready = legacy_ready(self)
+                self._probe_after = time.monotonic() + 1
+            if self._legacy_ready:
+                return {**result, "state": "legacy"}
+        return result
+
     def publish(self, event=None):
         with self.store.lock():
             record = self.current()
             public = record["session"]
             fields = {"media": self.media, "pencil": self.pencil}
+            if self.stream is not None:
+                summary = self._connection(self.stream.status())
+                fields["runtimeStream"] = {key: summary[key] for key in (
+                    "state", "connected", "freshness", "processInstance", "seq")}
             if self.lab:
                 fields["lab"] = self.lab
             if event or any(public.get(key) != value for key, value in fields.items()):
@@ -309,6 +328,13 @@ class Worker:
                     raise SessionError("CONTROL_INTERRUPTED", "A prior attempt reserved this request.", 4)
                 reservation = {"fingerprint": fingerprint, "sessionId": self.session_id}
                 _atomic_json(path, reservation)
+        if action == "stream":
+            from .stream_query import query
+            if self.stream is None:
+                raise SessionError("SDK_UNAVAILABLE", "No stream for this session.", 3)
+            result = self._connection(query(self.stream, args))
+            _ready(self.current()["session"], action)
+            return ok(**result, platform="ios", sessionId=self.session_id)
         if action == "preview":
             if self.preview is None:
                 raise SessionError("PREVIEW_UNAVAILABLE", "The app preview is unavailable.", 3)
@@ -335,6 +361,16 @@ class Worker:
                 _atomic_json(path, {**reservation, "reply": reply})
         return {**reply, "session": public} if reply.get("ok") else reply
 
+    def _read_stream(self, conn, args):
+        # A condition wait must never block the action that would satisfy it.
+        try:
+            with conn:
+                self._reply(conn, "stream", args)
+        except OSError:
+            pass
+        finally:
+            self.readers.release()
+
     def accept(self, conn):
         deadline = time.monotonic() + 1
         line = bytearray()
@@ -353,8 +389,19 @@ class Worker:
         token = request.get("token") if isinstance(request, dict) else None
         if not isinstance(token, str) or not token.isascii() or not hmac.compare_digest(token, self.token):
             return
+        if request.get("action") == "stream":
+            if not self.readers.acquire(blocking=False):
+                error = SessionError("SDK_BUSY", "Too many concurrent stream reads.", 3)
+                conn.sendall(json.dumps(failure(error)).encode() + b"\n")
+                return
+            reader = conn.dup()
+            threading.Thread(target=self._read_stream, args=(reader, request.get("args")), daemon=True).start()
+            return
+        self._reply(conn, request.get("action"), request.get("args"))
+
+    def _reply(self, conn, action, args):
         try:
-            reply = self.handle(request.get("action"), request.get("args"))
+            reply = self.handle(action, args)
         except SessionError as exc:
             reply = failure(exc)
         except Exception:
@@ -392,11 +439,17 @@ class Worker:
         if self.params["allowPreview"]:
             self.preview = stack.enter_context(Preview())
             environment.update(self.preview.env)
-        self.stage("launching", "Launching the simulator app.", bundleId=bundle)
+        from .runtime_stream import RuntimeStream
+        from .inventory import _key
+        self.stream = stack.enter_context(RuntimeStream("ios", bundle))
+        environment.update(APPLOOP_STREAM_PORT=str(self.stream.port), APPLOOP_STREAM_KEY=self.stream.key)
+        self.stage("launching", "Launching the simulator app.", bundleId=bundle,
+                   deviceKey=_key("simulator", self.device.udid))
         started = time.time()
         app_pid = self.device.launch(bundle, environment, dylibs)
         if type(app_pid) is not int or app_pid <= 1:
             raise SessionError("LAUNCH_FAILED", "The app launch returned an invalid process identifier.", 4)
+        self.stream.bind_pid(app_pid)
         self.launch = Launch(app, bundle, self.device.udid, started, app_pid)
         self.check_app()
         options = {key: self.params[key] for key in MEDIA_DEFAULTS}

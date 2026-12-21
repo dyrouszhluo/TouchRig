@@ -42,6 +42,15 @@ class AndroidRuntimeContractTests(unittest.TestCase):
                 text = path.read_text(encoding="utf-8")
                 self.assertNotIn("dev.apploop.runtime", text, f"Unexpected runtime import in {sub}/{path.name}")
 
+    def test_internet_permission_is_debug_only(self):
+        for module in (EXAMPLE_DIR / "app", PROVIDER_DIR / "android"):
+            for variant in ("main", "release"):
+                manifest = module / "src" / variant / "AndroidManifest.xml"
+                if manifest.exists():
+                    self.assertNotIn("android.permission.INTERNET", manifest.read_text(encoding="utf-8"))
+        debug = EXAMPLE_DIR / "app" / "src" / "debug" / "AndroidManifest.xml"
+        self.assertIn('android:name="android.permission.INTERNET"', debug.read_text(encoding="utf-8"))
+
     def test_required_ui_resource_ids_and_manifest(self):
         layout = (EXAMPLE_DIR / "app" / "src" / "main" / "res" / "layout" / "activity_main.xml").read_text(encoding="utf-8")
         for res_id in ("loginButton", "profileButton", "logoutButton", "signedInIndicator"):

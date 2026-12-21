@@ -106,6 +106,16 @@ def exercise(url, screenshot=None, webkit=False, report_path=None):
                     if req.method == "GET" and (not dst.path.startswith("/api/") or
                             dst.path in ("/api/info", "/api/layout") or dst.path.startswith("/api/preview/")):
                         return route.continue_()
+                    if req.method == "POST" and dst.path == "/api/stream":
+                        body = req.post_data_json
+                        # The supervised server independently enforces the single lab session.
+                        if set(body) == {"sessionId", "operation"} and body["operation"] == "snapshot":
+                            return route.continue_()
+                    if req.method == "POST" and dst.path == "/api/android_stream":
+                        body = req.post_data_json
+                        if (set(body) == {"serial", "leaseId", "package", "operation"}
+                                and body["package"] == "dev.apploop.androidlab" and body["operation"] == "snapshot"):
+                            return route.continue_()
                     if req.method == "POST" and dst.path in ("/api/layout", "/api/list", "/api/events",
                             "/api/devices_list", "/api/android_snapshot", "/api/android_tap",
                             "/api/pencil", "/api/lab_end", "/api/lab_check", preview):
@@ -130,6 +140,9 @@ def exercise(url, screenshot=None, webkit=False, report_path=None):
             expect(image).to_be_visible(timeout=30_000)
             expect(ipad.locator(".live-image")).to_be_visible(timeout=30_000)
             expect(phone.locator(".preview-badge")).to_have_text("单帧预览")
+            expect(page.locator("#attached-runtime-list")).to_contain_text("dev.apploop.androidlab")
+            expect(page.locator("#attached-runtime-list")).to_contain_text("已连接 · 最新")
+            expect(page.locator("#attached-runtime-login")).to_have_text("未登录", timeout=15_000)
             require(len(frames) == 1, "Expected a single initial Android preview.")
             first = click_api(page, "#attached-nodes", "/api/android_snapshot")["nodes"]
             require(any(n.get("resourceId") == LOGIN for n in first)
@@ -143,6 +156,7 @@ def exercise(url, screenshot=None, webkit=False, report_path=None):
             require(tap.get("tapped"), "Login was not tapped.")
             after = click_api(page, "#attached-nodes", "/api/android_snapshot")["nodes"]
             require(any(n.get("resourceId") == SIGNED_IN for n in after), "Login did not change the UI.")
+            expect(page.locator("#attached-runtime-login")).to_contain_text("已登录 (demo-a)", timeout=15_000)
             page.wait_for_event("response", predicate=lambda res: urlsplit(res.url).path == preview)
             page.wait_for_function("""() => {
                 const active = document.querySelectorAll('.device .live-image:not([hidden])');
@@ -152,12 +166,16 @@ def exercise(url, screenshot=None, webkit=False, report_path=None):
             }""")
             image.evaluate("img => {delete img.beforeLogin;}")
             ipad.locator(".device-label").click()
+            expect(page.locator("#runtime-connection")).to_contain_text("已连接 · 最新")
             expect(page.locator("#session-action")).to_be_hidden()
             expect(page.locator("#pad-open")).to_be_hidden()
             expect(page.locator('#camera option[value="device"]')).to_have_count(0)
             page.locator("#pencil-test").click()
             expect(page.locator("#pencil-status")).to_contain_text("已送达 1 笔", timeout=20_000)
             phone.locator(".device-label").click()
+            expect(page.locator("#attached-runtime-login")).to_contain_text("已登录 (demo-a)", timeout=15_000)
+            expect(page.locator("#attached-runtime-route")).to_contain_text("home")
+            expect(page.locator("#attached-runtime-storage")).to_contain_text("profileResult")
             expect(toggle).to_have_attribute("aria-pressed", "true")
             page.wait_for_timeout(1200)
             if screenshot:
@@ -171,7 +189,8 @@ def exercise(url, screenshot=None, webkit=False, report_path=None):
             page.locator("#lab-end").click()
             click_api(page, "#confirm-action", "/api/lab_end")
             require(not errors, "Browser reported an error or unexpected request.")
-            return dict(journeyAssertions=checks, jsonDownload=True, androidPreviews=count, updateAfterLogin=True, iosPencilKitStrokes=1,
+            return dict(journeyAssertions=checks, jsonDownload=True, androidPreviews=count, updateAfterLogin=True,
+                        androidLiveLogin=True, iosStreamConnected=True, iosPencilKitStrokes=1,
                         stopClearsPreview=True, extraPreviewsAfterStop=len(frames)-count,
                         engine="webkit" if webkit else "chromium")
         finally:

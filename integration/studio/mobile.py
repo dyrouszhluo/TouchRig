@@ -75,6 +75,9 @@ def guard(context, url, session_id, target, key, violations):
             if method == "POST" and (
                 path in {"/api/android_snapshot", "/api/android_preview"} and body == target
                 or path == "/api/android_tap" and body == {**target, "resourceId": LOGIN}
+                or path == "/api/stream" and body == {"sessionId": session_id, "operation": "snapshot"}
+                or path == "/api/android_stream" and body == {
+                    **target, "package": "dev.apploop.androidlab", "operation": "snapshot"}
                 or path == "/api/pencil" and set(body or {}) == {"sessionId", "action", "requestId"}
                 and body["sessionId"] == session_id and body["action"] == "status"
                 or path == "/api/events" and set(body or {}) == {"sessionId", "after"}

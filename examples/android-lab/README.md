@@ -1,7 +1,7 @@
 # AppLoop Android Lab (`dev.apploop.androidlab`)
 
 Debug-only sample Android app consuming `providers/android-runtime` in `src/debug` only.
-Release builds compile against a no-op stub (`src/release`) and include no runtime-kit or test code.
+Release builds compile against a no-op stub (`src/release`). The RuntimeKit dependency and the Internet permission for its loopback socket are declared only in Debug.
 
 ## Toolchain Requirements
 
@@ -33,11 +33,13 @@ From `providers/android-runtime`:
 gradle :core:runRuntimeKitTests
 
 # Or directly with kotlinc + java
-kotlinc core/src/main/kotlin/dev/apploop/runtime/RuntimeKit.kt \
-        core/src/test/kotlin/dev/apploop/runtime/RuntimeKitTestMain.kt \
+kotlinc core/src/main/kotlin/dev/apploop/runtime/*.kt \
+        core/src/test/kotlin/dev/apploop/runtime/*.kt \
         -include-runtime -d /tmp/runtime-kit-tests.jar
 java -jar /tmp/runtime-kit-tests.jar
 ```
+
+The JVM suite also exercises the live client on loopback, including authentication, distinct publications, heartbeat progress, reconnect, duplicate mutation rejection, and authenticated close.
 
 ## ADB Integration (Debug Build Only)
 
@@ -52,7 +54,7 @@ java -jar /tmp/runtime-kit-tests.jar
    ```
    Without `--ez apploopRuntime true`, the bridge does not start or poll.
 
-3. Check readiness (`version: 1`):
+3. Check readiness (`version: 1`, `stream: 1`, and the app PID):
    ```sh
    adb exec-out run-as dev.apploop.androidlab cat files/AppLoopRuntime/ready.json
    ```
@@ -67,6 +69,8 @@ java -jar /tmp/runtime-kit-tests.jar
    ```sh
    adb exec-out run-as dev.apploop.androidlab cat files/AppLoopRuntime/response.json
    ```
+
+AppLoop sessions use the live stream by enrolling the opted-in Debug app through `adb reverse`. The login and logout buttons and profile fetch publish their registered state changes from the app. Stream enrollment and credential cleanup are handled by the session host.
 
 ### Supported Actions & Mocks
 
@@ -92,7 +96,7 @@ java -jar /tmp/runtime-kit-tests.jar
 ## Known Limitations
 
 - `adb exec-out run-as` requires a debuggable build (`assembleDebug`).
-- Bridge polls `files/AppLoopRuntime/request.json` on the main thread every 100 ms only while `MainActivity` is alive and launched with `apploopRuntime=true`.
+- The bridge polls the private mailbox and the optional stream enrollment file every 100 ms while the opted-in `MainActivity` is attached. Live state updates are published from app changes, with socket and heartbeat work on background threads.
 - Request payload size is capped at 16,384 bytes; each 32-char lowercase hex `id` is executed at most once per process lifetime (plus the last persisted `response.json` id).
 - No Gradle wrapper binaries (`gradle-wrapper.jar` / `gradlew`) are bundled; host must provide Gradle 8.11.1 and Android SDK 35.
 

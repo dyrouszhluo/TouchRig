@@ -32,12 +32,14 @@ REQUIRED = {
     "status": {"sessionId"}, "events": {"sessionId"}, "stop": {"sessionId"},
     "source": {"sessionId", "requestId", "camera", "microphone"},
     "pencil": {"sessionId", "requestId", "action"},
+    "stream": {"sessionId", "operation"},
     "runtime": {"sessionId", "requestId", "operation"},
     "gatt": {"sessionId", "requestId", "operation"},
     "gallery": {"sessionId", "requestId", "asset"},
     "tap": {"sessionId", "requestId", "target"}, "snapshot": {"sessionId"},
 }
 OPTIONAL = {
+    "stream": {"after", "limit", "timeoutMs", "processInstance", "where"},
     "snapshot": {"target", "check"},
     "runtime": {"params"}, "gatt": {"params"},
     "start": set(START_DEFAULTS) | {"name", "path", "scheme"},
@@ -181,6 +183,9 @@ def validate(action, args):
             continue
         if not valid:
             raise invalid(key)
+    if action == "stream":
+        from .stream_query import validate_query
+        validate_query(result)
     if action == "snapshot" and ("check" in result) != ("target" in result):
         raise invalid("check and target")
     if action in ("runtime", "gatt"):

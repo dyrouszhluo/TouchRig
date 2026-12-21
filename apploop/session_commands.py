@@ -38,6 +38,7 @@ def add_parsers(subparsers):
         "pencil": "Submit Pencil input or inspect Pencil status",
         "tap": "Tap a visible accessibility target",
         "snapshot": "List visible accessibility elements",
+        "stream": "Read or wait for live RuntimeKit state",
         "runtime": "Inspect or control an app with RuntimeKit",
         "gatt": "Control a virtual BLE peripheral in the target app",
         "gallery": "Import a sample or a project photo/video",
@@ -72,6 +73,14 @@ def add_parsers(subparsers):
             parser.add_argument("--action", choices=CHOICES["action"], default="stroke")
             parser.add_argument("--points", metavar="FILE",
                                 help="Read the stroke JSON array from FILE or - for stdin")
+        elif action == "stream":
+            from .stream_query import READS
+            parser.add_argument("operation", choices=READS)
+            parser.add_argument("--after", type=int, help="Last seen state sequence")
+            parser.add_argument("--process-instance", dest="processInstance", help="Instance from snapshot")
+            parser.add_argument("--timeout-ms", dest="timeoutMs", type=int, help="Wait up to 5000 ms")
+            parser.add_argument("--limit", type=int, help="Return at most 1–20 changes")
+            parser.add_argument("--where", type=json.loads, help='One match, e.g. {"login.status":"signed-in"}')
         elif action in ("runtime", "gatt"):
             from .runtime_contract import OPERATIONS
             parser.add_argument("operation", choices=OPERATIONS[action])

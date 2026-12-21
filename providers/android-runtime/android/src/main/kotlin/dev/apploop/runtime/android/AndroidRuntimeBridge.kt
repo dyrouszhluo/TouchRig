@@ -2,9 +2,15 @@ package dev.apploop.runtime.android
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import dev.apploop.runtime.RuntimeKit
+import dev.apploop.runtime.RuntimeStreamClient
+import dev.apploop.runtime.RuntimeStreamConfig
+import dev.apploop.runtime.RuntimeStreamJson
+import dev.apploop.runtime.RuntimeStreamProcess
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -12,7 +18,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 
 /**
- * Debug-only Android file bridge for [RuntimeKit].
+ * Debug-only Android file and optional live bridge for [RuntimeKit].
  *
  * Activates only when launched with boolean Intent extra `apploopRuntime=true`.
  * Uses private app storage `files/AppLoopRuntime/` (`ready.json`, `request.json`, `response.json`),
@@ -20,12 +26,18 @@ import java.io.FileOutputStream
  */
 class AndroidRuntimeBridge private constructor(
     private val directory: File,
+    private val appId: String,
     private val runtime: RuntimeKit,
 ) {
     companion object {
         const val EXTRA_APPLOOP_RUNTIME: String = "apploopRuntime"
         const val DIRECTORY_NAME: String = "AppLoopRuntime"
         private const val POLL_INTERVAL_MS: Long = 100L
+        private val process by lazy(LazyThreadSafetyMode.NONE) { RuntimeStreamProcess() }
+        private val completed = HashSet<String>()
+        private var pendingResponse: Pair<String, ByteArray>? = null
+        private var streamConfiguration: RuntimeStreamConfig? = null
+        private var activeBridge: AndroidRuntimeBridge? = null
 
         fun isOptedIn(intent: Intent?): Boolean {
             return intent?.getBooleanExtra(EXTRA_APPLOOP_RUNTIME, false) == true
@@ -40,9 +52,10 @@ class AndroidRuntimeBridge private constructor(
             intent: Intent?,
             runtime: RuntimeKit,
         ): AndroidRuntimeBridge? {
-            if (!isOptedIn(intent)) return null
+            val debuggable = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+            if (!debuggable || !isOptedIn(intent)) return null
             val dir = File(context.applicationContext.filesDir, DIRECTORY_NAME)
-            val bridge = AndroidRuntimeBridge(dir, runtime)
+            val bridge = AndroidRuntimeBridge(dir, context.packageName, runtime)
             bridge.start()
             return bridge
         }
@@ -51,9 +64,10 @@ class AndroidRuntimeBridge private constructor(
     private val requestFile = File(directory, "request.json")
     private val responseFile = File(directory, "response.json")
     private val readyFile = File(directory, "ready.json")
+    private val streamFile = File(directory, "stream.json")
+    private val claimedStreamFile = File(directory, "stream.json.incoming")
     private val handler = Handler(Looper.getMainLooper())
-    private val completed = HashSet<String>()
-    private var pendingResponse: Pair<String, ByteArray>? = null
+    private var stream: RuntimeStreamClient? = null
     private var running = false
 
     private val pollRunnable = object : Runnable {
@@ -69,6 +83,7 @@ class AndroidRuntimeBridge private constructor(
             "AndroidRuntimeBridge must start on the main thread."
         }
         if (running) return
+        activeBridge?.stop()
         runtime.lockRegistrations()
         if (!directory.exists() && !directory.mkdirs()) {
             throw IllegalStateException("Could not create AppLoopRuntime directory.")
@@ -76,24 +91,40 @@ class AndroidRuntimeBridge private constructor(
         readJsonObject(responseFile)?.let { existing ->
             RuntimeKit.validRequestId(existing.opt("id"))?.let { completed.add(it) }
         }
-        val readyBytes = JSONObject().put("version", RuntimeKit.PROTOCOL_VERSION)
+        val readyBytes = JSONObject()
+            .put("version", RuntimeKit.PROTOCOL_VERSION)
+            .put("stream", RuntimeKit.PROTOCOL_VERSION)
+            .put("pid", Process.myPid())
             .toString()
             .encodeToByteArray()
         writeAtomic(readyFile, readyBytes)
         running = true
+        activeBridge = this
+        claimedStreamFile.delete()
+        runtime.setPublishListener { stream?.publish() }
         pollOnce()
+        if (stream == null) streamConfiguration?.let(::connect)
         handler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
     }
 
-    fun stop() {
+    /** Retain the current lease in memory when replacing the opted-in Activity on recreation. */
+    fun stop(retainStreamConfiguration: Boolean = false) {
+        if (!running) return
         running = false
         handler.removeCallbacks(pollRunnable)
+        runtime.setPublishListener(null)
+        stream?.close()
+        stream = null
+        activeBridge = null
+        if (!retainStreamConfiguration) streamConfiguration = null
     }
 
     fun pollOnce() {
         check(Looper.myLooper() == Looper.getMainLooper()) {
             "AndroidRuntimeBridge.pollOnce must run on the main thread."
         }
+        if (!running) return
+        consumeStreamConfiguration()?.let(::connect)
         flushPendingResponse()
         if (pendingResponse != null) return
 
@@ -101,11 +132,60 @@ class AndroidRuntimeBridge private constructor(
         val id = RuntimeKit.validRequestId(raw.opt("id")) ?: return
         if (id in completed) return
 
-        val envelope = jsonObjectToMap(raw)
-        val reply = runtime.handleEnvelope(envelope) ?: return
-        val encoded = mapToJsonObject(reply).toString().encodeToByteArray()
+        val envelope = AndroidRuntimeJson.toMap(raw)
+        val action = envelope["action"]
+        val mutation = action == "perform" || action == "mock" || action == "reset"
+        val duplicate = if (mutation) !process.recordMutation(id) else process.hasMutation(id)
+        val reply = if (duplicate) {
+            mapOf(
+                "id" to id,
+                "ok" to false,
+                "error" to mapOf("code" to "INVALID_REQUEST", "message" to "Duplicate runtime request."),
+            )
+        } else {
+            runtime.handleEnvelope(envelope) ?: return
+        }
+        val encoded = AndroidRuntimeJson.encode(reply).encodeToByteArray()
         pendingResponse = id to encoded
         flushPendingResponse()
+    }
+
+    private fun consumeStreamConfiguration(): RuntimeStreamConfig? {
+        // The host publishes by atomic rename. Claim the file before reading so rotation can
+        // install a replacement while we consume this lease.
+        if (!streamFile.renameTo(claimedStreamFile)) return null
+        val raw = readJsonObject(claimedStreamFile)
+        if (!claimedStreamFile.delete()) return null
+        val port = raw?.opt("port") as? Int ?: return null
+        val key = raw.opt("key") as? String ?: return null
+        return try {
+            RuntimeStreamConfig(port, key)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
+    private fun connect(configuration: RuntimeStreamConfig) {
+        stream?.close()
+        streamConfiguration = configuration
+        val client = RuntimeStreamClient(
+            config = configuration,
+            process = process,
+            appId = appId,
+            pid = Process.myPid(),
+            runtime = runtime,
+            json = AndroidRuntimeJson,
+            dispatch = { handler.post(it) },
+            onHostClose = {
+                if (streamConfiguration === configuration) {
+                    activeBridge?.stream?.close()
+                    activeBridge?.stream = null
+                    streamConfiguration = null
+                }
+            },
+        )
+        stream = client
+        client.start()
     }
 
     private fun flushPendingResponse() {
@@ -152,7 +232,14 @@ class AndroidRuntimeBridge private constructor(
         }
     }
 
-    private fun jsonObjectToMap(obj: JSONObject): Map<String, Any?> {
+}
+
+private object AndroidRuntimeJson : RuntimeStreamJson {
+    override fun decode(text: String): Map<String, Any?> = toMap(JSONObject(text))
+
+    override fun encode(value: Map<String, Any?>): String = mapToJsonObject(value).toString()
+
+    fun toMap(obj: JSONObject): Map<String, Any?> {
         val result = linkedMapOf<String, Any?>()
         val keys = obj.keys()
         while (keys.hasNext()) {
@@ -172,7 +259,7 @@ class AndroidRuntimeBridge private constructor(
 
     private fun fromJsonValue(value: Any?): Any? = when (value) {
         null, JSONObject.NULL -> null
-        is JSONObject -> jsonObjectToMap(value)
+        is JSONObject -> toMap(value)
         is JSONArray -> jsonArrayToList(value)
         else -> value
     }

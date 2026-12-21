@@ -70,6 +70,12 @@ public final class RuntimeKit {
     private var actions: [String: Action] = [:]
     private var reset: (() -> Void)?
     private var bridge: RuntimeBridge?
+    private var stream: RuntimeStream?
+    private var started = false
+    private lazy var processInstance = RuntimeWire.randomID()
+    private var streamSequence: UInt64 = 0
+    private var mainTick: UInt64 = 0
+    private var mutationIDs = Set<String>()
 
     public init() {}
 
@@ -112,6 +118,7 @@ public final class RuntimeKit {
         sequence += 1
         logs.append(["sequence": sequence, "level": level.rawValue, "event": event, "fields": projected])
         if logs.count > 100 { logs.removeFirst() }
+        publish()
     }
 
     public func registerEndpoint(_ name: String, successBody: Data, failureBody: Data = Data()) {
@@ -122,7 +129,10 @@ public final class RuntimeKit {
     /// Requests go through this test transport. Denied requests never contact a backend.
     public func response(for endpoint: String) -> RuntimeNetworkResult {
         guard var registered = endpoints[endpoint] else { return .denied }
-        defer { endpoints[endpoint] = registered }
+        defer {
+            endpoints[endpoint] = registered
+            publish()
+        }
         guard let outcome = registered.outcome else {
             registered.misses += 1
             return .denied
@@ -151,13 +161,94 @@ public final class RuntimeKit {
     /// Keep this instance alive for the app's lifetime after starting it.
     @discardableResult
     public func startIfEnabled() throws -> Bool {
-        guard ProcessInfo.processInfo.environment["APPLOOP_RUNTIME"] == "1" else { return false }
-        if bridge != nil { return true }
-        let directory = URL.documentsDirectory.appendingPathComponent("AppLoopRuntime", isDirectory: true)
-        let bridge = try RuntimeBridge(directory: directory, runtime: self)
-        self.bridge = bridge
-        bridge.start()
+        let env = ProcessInfo.processInfo.environment
+        guard env["APPLOOP_RUNTIME"] == "1" else { return false }
+        if bridge != nil || stream != nil { return true }
+        if let configuration = try RuntimeStream.Configuration(
+            port: env["APPLOOP_STREAM_PORT"], key: env["APPLOOP_STREAM_KEY"]
+        ) {
+            guard let appID = Bundle.main.bundleIdentifier else {
+                throw RuntimeStream.ConfigurationError.invalid
+            }
+            startStream(configuration, appID: appID)
+        } else {
+            let directory = URL.documentsDirectory.appendingPathComponent("AppLoopRuntime", isDirectory: true)
+            let bridge = try RuntimeBridge(directory: directory, runtime: self)
+            self.bridge = bridge
+            started = true
+            bridge.start()
+        }
         return true
+    }
+
+    /// Send a full state after changing observed app state on the main actor.
+    /// Logs, test network counters and successful runtime mutations publish automatically.
+    public func publish() {
+        publish(snapshot: nil)
+    }
+
+    /// Stop the active debug transport and cancel pending connection attempts.
+    public func stop() {
+        bridge?.stop()
+        bridge = nil
+        stream?.stop()
+        stream = nil
+    }
+
+    func startStream(_ configuration: RuntimeStream.Configuration, appID: String) {
+        precondition(bridge == nil && stream == nil)
+        let stream = RuntimeStream(configuration: configuration, appID: appID,
+                                   processInstance: processInstance, tick: mainTick, runtime: self)
+        self.stream = stream
+        started = true
+        stream.start()
+    }
+
+    private func publish(snapshot: [String: Any]?) {
+        guard let stream, let generation = stream.publishingGeneration() else { return }
+        if let frame = stateFrame(snapshot: snapshot) {
+            stream.publish(frame, generation: generation)
+        }
+    }
+
+    func stateFrame(snapshot: [String: Any]? = nil) -> Data? {
+        streamSequence += 1
+        return RuntimeWire.frame(["type": "state", "seq": streamSequence, "snapshot": snapshot ?? self.snapshot()])
+    }
+
+    func ping() -> UInt64 {
+        mainTick += 1
+        return mainTick
+    }
+
+    func handleStreamRequest(_ bytes: Data) -> Data? {
+        guard let object = RuntimeWire.object(bytes), let id = RuntimeWire.lowerHex(object["id"], length: 32) else {
+            return nil
+        }
+        let result: [String: Any]
+        if Set(object.keys) == ["type", "id", "action", "params"], object["type"] as? String == "request",
+           let action = object["action"] as? String, let params = object["params"] as? [String: Any] {
+            if ["perform", "mock", "reset"].contains(action) {
+                if mutationIDs.contains(id) {
+                    return RuntimeWire.errorReply(id, code: "DUPLICATE_REQUEST")
+                }
+                // Keep every mutation ID for the SDK lifetime, even across socket reconnects.
+                guard mutationIDs.count < 65_536 else {
+                    return RuntimeWire.errorReply(id, code: "MUTATION_LIMIT")
+                }
+                mutationIDs.insert(id)
+            }
+            result = handle(action: action, params: params)
+        } else {
+            return RuntimeWire.errorReply(id, code: "INVALID_REQUEST")
+        }
+        var reply: [String: Any] = ["type": "reply", "id": id, "ok": result["ok"] as? Bool == true]
+        if let snapshot = result["snapshot"] {
+            reply["snapshot"] = snapshot
+        } else {
+            reply["error"] = ["code": (result["error"] as? [String: String])?["code"] ?? "ACTION_FAILED"]
+        }
+        return RuntimeWire.frame(reply) ?? RuntimeWire.errorReply(id, code: "SNAPSHOT_TOO_LARGE")
     }
 
     fileprivate struct Failure: Error {
@@ -188,7 +279,9 @@ public final class RuntimeKit {
             default:
                 throw Failure(code: "UNKNOWN_ACTION", message: "The runtime operation is not registered.")
             }
-            return ["ok": true, "snapshot": snapshot()]
+            let state = snapshot()
+            if action != "inspect" { publish(snapshot: state) }
+            return ["ok": true, "snapshot": state]
         } catch let failure as Failure {
             return ["ok": false, "error": ["code": failure.code, "message": failure.message]]
         } catch {
@@ -243,7 +336,7 @@ public final class RuntimeKit {
     }
 
     private func checkRegistration(_ names: some Sequence<String>) {
-        precondition(bridge == nil, "Register before starting RuntimeKit.")
+        precondition(!started, "Register before starting RuntimeKit.")
         precondition(names.allSatisfy { name in
             !name.isEmpty && name.utf8.count <= 64 && name.utf8.allSatisfy {
                 (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [45, 46, 95].contains($0)

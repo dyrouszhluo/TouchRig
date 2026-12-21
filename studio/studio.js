@@ -91,6 +91,7 @@ const drafts = new Map();
 const targetLists = new Map();
 const eventLists = new Map();
 const runtimeStates = new Map();
+let runtimeStreamFocus;
 const gattStates = new Map();
 const galleryStates = new Map();
 let overviewRect;
@@ -973,6 +974,8 @@ function renderInspector() {
   const attached = inventory.accepts(device);
   $("device-inspector").hidden = !device || attached;
   $("attached-inspector").hidden = !attached;
+  syncRuntimeStream(attached ? null : device);
+  if (!attached) inventory.syncRuntime(null);
   if (padPairing && (!live(device) || device.session.id !== padPairing.sessionId)) closePad();
   if (!device) return;
 
@@ -1106,12 +1109,124 @@ const runtimeLoginLabels = {
   "signed-out": "未登录", expired: "已过期"
 };
 const runtimeRouteLabels = { home: "首页 (home)", profile: "个人资料 (profile)", settings: "设置 (settings)" };
+const runtimeStreamLabels = {
+  waiting: "等待连接", legacy: "可手动读取", connected: "已连接 · 最新",
+  stale: "已连接 · 数据过期", disconnected: "未连接", stopped: "已停止", error: "读取失败"
+};
+function setRuntimeConnection(element, stream, prefix = "") {
+  const state = stream?.state;
+  const label = Object.hasOwn(runtimeStreamLabels, state) ? prefix + runtimeStreamLabels[state] : "";
+  if (element.textContent !== label) element.textContent = label;
+  element.hidden = !label;
+  element.dataset.tone = state === "connected" ? "fresh" : ["stale", "error"].includes(state) ? "stale" : "";
+}
+
+function freshRuntimeStream(device) {
+  const stream = device?.session?.runtimeStream;
+  if (online && live(device) && sessionId.test(device.session.id) &&
+      stream?.connected === true && stream.freshness === "fresh" &&
+      typeof stream.processInstance === "string" && sessionId.test(stream.processInstance) &&
+      Number.isSafeInteger(stream.seq) && stream.seq >= 0) return stream;
+  return null;
+}
+
+function syncRuntimeStream(device) {
+  const visible = !document.hidden && !$("shell").classList.contains("collapsed");
+  const summary = visible ? freshRuntimeStream(device) : null;
+  if (!device) {
+    runtimeStreamFocus = null;
+    return;
+  }
+  setRuntimeConnection($("runtime-connection"), online ? device.session?.runtimeStream : null, "应用 SDK · ");
+  if (!summary) {
+    runtimeStreamFocus = null;
+    return;
+  }
+  const rt = getRuntime(device.key);
+  const instance = summary.processInstance;
+  if (rt.stream?.instance !== instance) rt.stream = { instance };
+  const stream = rt.stream;
+  if (runtimeStreamFocus?.stream !== stream) runtimeStreamFocus = { stream };
+  if (stream.pending || stream.seq >= summary.seq ||
+      (stream.attempted >= summary.seq && Date.now() < stream.retryAfter)) return;
+  const focus = runtimeStreamFocus;
+  const sid = device.session.id;
+  const manualVersion = rt.manualVersion;
+  stream.pending = true;
+  stream.attempted = summary.seq;
+  stream.retryAfter = Date.now() + 2500;
+  api("stream", { sessionId: sid, operation: "snapshot" }).then(result => {
+    const current = freshRuntimeStream(device);
+    if (runtimeStreamFocus !== focus || chosen() !== device ||
+        device.session.id !== sid || current?.processInstance !== instance ||
+        result.processInstance !== instance || result.connected !== true || result.freshness !== "fresh" ||
+        !Number.isSafeInteger(result.seq) || result.seq < Math.max(summary.seq, current.seq) || !result.snapshot) return;
+    stream.seq = result.seq;
+    stream.snapshot = result.snapshot;
+    stream.manualVersion = manualVersion;
+  }).catch(() => {
+    // Retry a failed read on a later inspector refresh even if the app is idle.
+    stream.retryAfter = Date.now() + 2500;
+  }).finally(() => {
+    stream.pending = false;
+    if (runtimeStreamFocus !== focus) {
+      stream.attempted = stream.seq;
+      return;
+    }
+    renderInspector();
+  });
+}
+
+function currentRuntimeSnapshot(device) {
+  const rt = getRuntime(device.key);
+  const summary = freshRuntimeStream(device);
+  const stream = rt.stream;
+  if (summary && stream?.instance === summary.processInstance && stream.seq >= summary.seq &&
+      stream.manualVersion === rt.manualVersion) return stream.snapshot;
+  const instance = device.session?.runtimeStream?.processInstance;
+  return !instance || rt.snapshotInstance === instance ? rt.snapshot : null;
+}
+
+const runtimeIdentifier = /^[a-zA-Z0-9_.-]{1,64}$/;
+const privateRuntimeFields = new Set(["key", "token", "nonce"]);
+function formatRuntimeLogin(login) {
+  const status = login?.status;
+  if (!status) return "—";
+  const label = Object.hasOwn(runtimeLoginLabels, status) ? runtimeLoginLabels[status] : status;
+  return login.alias ? `${label} (${login.alias})` : label;
+}
+
+function formatRuntimeRoute(route) {
+  return Object.hasOwn(runtimeRouteLabels, route) ? runtimeRouteLabels[route] : route || "—";
+}
+
+function renderRuntimeStorage(list, storage, omittedField) {
+  // The host projects registered storage to booleans, integers and fixed symbols.
+  const fields = Object.entries(storage || {}).filter(([name, value]) =>
+    name !== omittedField && runtimeIdentifier.test(name) && !privateRuntimeFields.has(name.toLowerCase()) &&
+    (typeof value === "boolean" || Number.isSafeInteger(value) ||
+      typeof value === "string" && runtimeIdentifier.test(value)));
+  list.hidden = fields.length === 0;
+  const signature = JSON.stringify(fields);
+  if (list.signature === signature) return;
+  list.signature = signature;
+  list.replaceChildren(...fields.map(([name, value]) => {
+    const row = document.createElement("div");
+    const label = document.createElement("dt");
+    const entry = document.createElement("dd");
+    label.textContent = name;
+    entry.textContent = String(value);
+    row.append(label, entry);
+    return row;
+  }));
+}
+
 const gattStateLabels = {
   idle: "空闲 (idle)", advertising: "广播中 (advertising)",
   scanned: "已扫描 (scanned)", connected: "已连接 (connected)"
 };
 const getRuntime = key => {
-  if (!runtimeStates.has(key)) runtimeStates.set(key, { snapshot: null, route: "home", mock: "success" });
+  if (!runtimeStates.has(key)) runtimeStates.set(key, { snapshot: null, manualVersion: 0, route: "home", mock: "success" });
   return runtimeStates.get(key);
 };
 const getGatt = key => {
@@ -1153,15 +1268,13 @@ function renderTools(device, ready, changed) {
     $("gallery-asset").value = gallery.asset;
   }
 
-  const rSnap = rt.snapshot;
+  const rSnap = currentRuntimeSnapshot(device);
   const loginStatus = rSnap?.login?.status;
   const loginAlias = rSnap?.login?.alias;
-  const loginText = loginStatus
-    ? `${runtimeLoginLabels[loginStatus] || loginStatus}${loginAlias ? ` (${loginAlias})` : ""}`
-    : "—";
-  text("runtime-login", loginText);
-  text("runtime-route", rSnap?.route ? (runtimeRouteLabels[rSnap.route] || rSnap.route) : "—");
-  text("runtime-storage", rSnap?.storage?.profileResult ? String(rSnap.storage.profileResult) : "—");
+  text("runtime-login", formatRuntimeLogin(rSnap?.login));
+  text("runtime-route", formatRuntimeRoute(rSnap?.route));
+  text("runtime-storage", rSnap?.storage?.profileResult == null ? "—" : String(rSnap.storage.profileResult));
+  renderRuntimeStorage($("runtime-storage-fields"), rSnap?.storage, "profileResult");
   const net = rSnap?.network?.profile;
   text("runtime-network", net
     ? `命中 ${net.hits ?? 0} · 未命中 ${net.misses ?? 0}${net.outcome ? ` · ${net.outcome}` : ""}`
@@ -1583,11 +1696,15 @@ async function runtimeCommand(operation, params = {}) {
   const device = chosen();
   if (!online || !live(device) || commands.has(device.key)) return;
   const sid = device.session.id;
+  const instance = device.session.runtimeStream?.processInstance;
   const response = await runCommand(device, "runtime", "runtime", () => api("runtime", {
     sessionId: sid, requestId: freshId(), operation, params
   }));
-  if (response?.snapshot && device.session?.id === sid) {
-    getRuntime(device.key).snapshot = response.snapshot;
+  if (response?.snapshot && device.session?.id === sid && device.session.runtimeStream?.processInstance === instance) {
+    const rt = getRuntime(device.key);
+    rt.snapshot = response.snapshot;
+    rt.snapshotInstance = instance;
+    rt.manualVersion++;
     renderInspector();
   }
 }
@@ -1595,7 +1712,7 @@ async function runtimeCommand(operation, params = {}) {
 function runtimeLogin(alias) {
   const device = chosen();
   if (!device) return;
-  const snap = getRuntime(device.key).snapshot;
+  const snap = currentRuntimeSnapshot(device);
   const status = snap?.login?.status;
   const current = snap?.login?.alias;
   const loggedIn = status === "signed-in";
@@ -2129,6 +2246,7 @@ function setInspector(open, focus = chosen()) {
   $("shell").classList.toggle("collapsed", !open);
   $("inspector-toggle").setAttribute("aria-expanded", String(open));
   if (!open && $("inspector").contains(document.activeElement)) $("inspector-toggle").focus();
+  renderInspector();
   requestAnimationFrame(() => {
     refreshView();
     previewTick();
@@ -2495,6 +2613,7 @@ function wire() {
   new ResizeObserver(refreshView).observe(viewport);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) interruptPencil();
+    renderInspector();
     previewTick();
     if (document.hidden) flushLayout();
     else {

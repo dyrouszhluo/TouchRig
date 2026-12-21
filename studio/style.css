@@ -93,6 +93,22 @@ dialog{width:min(380px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overfl
 .tool-panel[open] > summary { margin-bottom: 7px; }
 .tool-stats { margin-bottom: 6px; }
 .tool-stats dd { text-align: right; overflow-wrap: anywhere; max-width: 62%; }
+.runtime-storage-fields dt { overflow-wrap: anywhere; min-width: 0; }
+.connection-status { margin: 0 0 8px; color: #5e677a; font-size: 11px; line-height: 1.5; }
+.connection-status[data-tone="fresh"] { color: #24654c; }
+.connection-status[data-tone="stale"] { color: #885711; }
+.connection-summary { margin: 0 0 10px; }
+.connection-summary h3 { margin: 0 0 4px; font-size: 11px; font-weight: 650; }
+.connection-list { margin: 0; padding: 0; list-style: none; }
+.connection-list li { display: flex; justify-content: space-between; gap: 8px; margin: 4px 0; font-size: 11px; }
+.connection-list li > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.connection-list .connection-status { flex: none; margin: 0; }
+#attached-runtime-live { margin-top: 6px; }
+#attached-runtime-live > .hint { margin: 4px 0; }
+#attached-runtime-storage-title { margin: 0; font-size: 11px; font-weight: 650; }
+#attached-runtime-storage { max-height: 100px; overflow-y: auto; }
+#attached-runtime-app-label { margin: 0 0 6px; }
+#attached-runtime-app-label select { width: min(100%, 180px); }
 .gatt-fields { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr); gap: 6px; margin-top: 7px; }
 .gatt-fields label { font-size: 10px; color: var(--muted); min-width: 0; }
 .gatt-fields select, .gatt-fields input { width: 100%; display: block; margin-top: 3px; font-size: 11px; }

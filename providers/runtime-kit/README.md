@@ -1,12 +1,13 @@
 # RuntimeKit
 
-RuntimeKit 为 iOS Simulator 的 Debug App 提供应用主动注册的日志、登录态、路由、存储观察和测试网络。Input Lab 注册了完整示例。SDK 只依赖 Foundation，目标可设置为 iOS 16 或更高版本。
+RuntimeKit 为 iOS Simulator 的 Debug App 提供应用主动注册的日志、登录态、路由、存储观察和测试网络。Input Lab 注册了完整示例。SDK 使用 Foundation、CryptoKit 和 Network，目标可设置为 iOS 16 或更高版本。
 
 ## 接入 Debug App
 
 1. 把 `RuntimeKit.swift` 和 `RuntimeBridge.swift` 加入 App target。为 Debug 配置设定 Swift Active Compilation Conditions `DEBUG`。接入代码也应放在 `#if DEBUG` 中。
-2. 在主线程创建并保留一个 `RuntimeKit` 实例。先注册需要观察的字段和允许执行的测试动作，再调用 `try runtime.startIfEnabled()`。启动 App 时传入 `APPLOOP_RUNTIME=1` 才会创建桥接文件。通过 `simctl launch` 传环境变量时使用 `SIMCTL_CHILD_APPLOOP_RUNTIME=1`。
+2. 在主线程创建并保留一个 `RuntimeKit` 实例。先注册需要观察的字段和允许执行的测试动作，再调用 `try runtime.startIfEnabled()`。启动 App 时传入 `APPLOOP_RUNTIME=1` 以启用 RuntimeKit。通过 `simctl launch` 传环境变量时加上 `SIMCTL_CHILD_` 前缀。
 3. 让被测业务通过显式注入的测试传输调用 `response(for:)`。对于超时和拒绝，按应用的错误分支处理。测试传输没有联网能力，接入层遇到拒绝时也应结束该请求。
+4. 应用更新已注册的登录态、路由或存储后，可调用 `runtime.publish()` 主动推送完整快照。已注册的日志、测试网络计数和成功的测试操作会自动推送。结束调试时调用 `runtime.stop()` 停止传输。
 
 ### 独立观察点
 
@@ -57,7 +58,17 @@ bin/apploop session runtime "$SESSION_ID" perform --params '{"name":"fetch-profi
 
 把 Mock 结果改为 `http-500` 或 `timeout` 后重复资料读取，可以观察错误处理、日志以及 Mock 命中数。用 `clear` 清除 Mock 后读取会记录 `mock-miss`。执行 `expire` 后登录态会变为 `expired`，路由回到 `home`，资料读取动作返回 `ACTION_FAILED`。其余注册动作包括 `logout`、`switch-account`（接受 `alias`）和 `route`（接受 `home`、`profile` 或 `settings`）。
 
-## 桥接协议
+## 回环推送
+
+宿主可为启动的模拟器进程设置 `APPLOOP_STREAM_PORT`（十进制端口）和 `APPLOOP_STREAM_KEY`（本次会话独立的 64 位小写十六进制密钥）。启用推送时，SDK 从后台队列主动连接 `127.0.0.1`，完成双向 HMAC-SHA256 验证后推送状态，并通过同一连接接收测试操作。环境变量格式不合法时，启动会返回固定错误。密钥留在进程环境和内存中。
+
+每次连接或重连都会采集当前完整快照。在线时，每次 `publish()` 都会采集一份独立快照。待发送状态最多保留 16 份，溢出时丢弃最早的待发送状态，序号缺口可供宿主检测。连接断开时的最新状态会在重连后重新采集。基于后台定时器的心跳约每秒发送一次，主线程完成心跳探测后计数才会前进。
+
+宿主每次只能提交一个操作。请求上限为 16 KiB，帧上限为 256 KiB。连接重试采用最长两秒的退避。已经接收过的变更请求 ID 在同一个 SDK 实例的生命周期内只能执行一次。变更 ID 集合达到 65,536 条时，SDK 拒绝新的变更请求。
+
+## 文件桥接协议
+
+启用 RuntimeKit 且两个推送环境变量均未配置时，使用文件桥接。
 
 目录为 App 沙盒的 `Documents/AppLoopRuntime`。宿主在新进程启动前清理上次会话的桥接文件，启动后等待原子写入的 `ready.json`（`{"version":1}`）。
 
@@ -80,6 +91,6 @@ bin/apploop session runtime "$SESSION_ID" perform --params '{"name":"fetch-profi
 
 ## 验证
 
-在装有 Xcode 的 Mac 执行 `providers/runtime-kit/test.sh`，测试脱敏、参数白名单、异常回执、Mock 拒绝、状态重置、主循环轮询和回执重试，并验证未启用 `DEBUG` 时 SDK 无法引用。脚本使用临时目录和合成数据，独立于模拟器。
+在装有 Xcode 和 Python 3 的 Mac 执行 `providers/runtime-kit/test.sh`。测试覆盖脱敏、注册操作、文件回执重试、双向验证、独立推送、主线程暂停时的心跳、重连、重复请求和停止传输。脚本也验证未启用 `DEBUG` 时 SDK 无法引用。测试使用临时目录、回环连接和合成数据。
 
 `examples/input-lab/build.sh /absolute/path/InputLab.app` 编译 Debug 示例。设置 `CONFIGURATION=Release` 会编译省略 RuntimeKit 的示例。

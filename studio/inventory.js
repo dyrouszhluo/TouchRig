@@ -86,6 +86,10 @@ const inventory = (() => {
   }
   const translate = row => states[row.state] || "已发现";
   let refreshing, active;
+  let runtimeRowsCurrent = false;
+  let runtimeRead = null;
+  let runtimeReading = false;
+  let nextRuntimeRead = 0;
   function status(device) {
     const row = devicesById.get(device.key);
     if (!online || !row) return ["", "待刷新"];
@@ -166,6 +170,8 @@ const inventory = (() => {
       const response = await api("devices_list", {}, 75000);
       devicesById.clear();
       for (const row of response.devices) devicesById.set(row.key, row);
+      runtimeRowsCurrent = true;
+      if (runtimeRead?.state === "disconnected") runtimeRead = null;
       reconcileWatches();
       for (const device of devices.filter(accepts)) {
         const row = devicesById.get(device.key);
@@ -174,6 +180,7 @@ const inventory = (() => {
       list(response.sources);
       render();
     } catch (error) {
+      runtimeRowsCurrent = false;
       stopWatches();
       render();
       text("catalog-body", error.message);
@@ -192,6 +199,126 @@ const inventory = (() => {
     const device = chosen();
     if (device && watchable(devicesById.get(device.key)) && !document.hidden) await perform("preview");
   }
+  function runtimeStreams(row) {
+    return runtimeRowsCurrent && Array.isArray(row?.runtimeStreams)
+      ? row.runtimeStreams.filter(stream => typeof stream?.package === "string" &&
+        /^[a-zA-Z0-9_.-]{1,255}$/.test(stream.package) && Object.hasOwn(runtimeStreamLabels, stream.state)) : [];
+  }
+  function renderRuntimeConnections(row, streams) {
+    const section = $("attached-runtime");
+    section.hidden = !online || row?.model !== "android" || row.state !== "device";
+    const summaries = section.hidden ? [] : streams.map(stream => ({package: stream.package,
+      state: stream.package === runtimeRead?.package && Object.hasOwn(runtimeStreamLabels, runtimeRead.state)
+        ? runtimeRead.state : stream.state}));
+    const list = $("attached-runtime-list");
+    const signature = JSON.stringify(summaries);
+    if (list.signature !== signature) {
+      list.signature = signature;
+      list.replaceChildren(...summaries.map(stream => {
+        const item = document.createElement("li");
+        const name = document.createElement("span");
+        const status = document.createElement("span");
+        name.textContent = stream.package;
+        status.className = "connection-status";
+        setRuntimeConnection(status, stream);
+        item.append(name, status);
+        return item;
+      }));
+    }
+    showText("attached-runtime-empty", summaries.length ? "" : runtimeRowsCurrent ? "未检测到应用 SDK 连接。" : "刷新以读取应用 SDK 状态。");
+  }
+  function renderRuntimeSnapshot(available) {
+    const live = $("attached-runtime-live");
+    const snapshot = runtimeRead?.snapshot;
+    const state = runtimeRead?.state || "choose";
+    live.hidden = !available;
+    live.dataset.state = state;
+    $("attached-runtime-fields").hidden = !snapshot;
+    text("attached-runtime-login", snapshot ? formatRuntimeLogin(snapshot.login) : "");
+    text("attached-runtime-route", snapshot ? formatRuntimeRoute(snapshot.route) : "");
+    const storage = $("attached-runtime-storage");
+    renderRuntimeStorage(storage, snapshot?.storage);
+    $("attached-runtime-storage-title").hidden = storage.hidden;
+    const message = {
+      waiting: "正在读取应用状态…", error: "暂时无法读取应用状态。", stale: "应用状态已过期。",
+      disconnected: "应用 SDK 已断开。请刷新设备以重新确认连接。"
+    }[state] || "";
+    const note = $("attached-runtime-note");
+    if (note.textContent !== message) note.textContent = message;
+    note.hidden = !message;
+  }
+
+  function syncRuntime(device) {
+    const row = device && devicesById.get(device.key);
+    const streams = runtimeStreams(row);
+    const visible = !document.hidden && !$("shell").classList.contains("collapsed");
+    const connected = new Map();
+    if (visible && device === chosen() && watchable(row)) {
+      for (const stream of streams) if (stream.connected === true && stream.state === "connected") {
+        connected.set(stream.package, stream);
+      }
+    }
+    const packages = [...connected.keys()];
+    const select = $("attached-runtime-app");
+    $("attached-runtime-app-label").hidden = packages.length < 2;
+    const identity = packages.length ? JSON.stringify([device.key, row.serial, row.leaseId]) : "";
+    const options = JSON.stringify([identity, packages]);
+    if (options !== select.optionsSignature) {
+      const previous = identity === select.targetIdentity && select.value;
+      select.replaceChildren(new Option("请选择应用", ""), ...packages.map(name => new Option(name, name)));
+      select.value = packages.length === 1 ? packages[0] : packages.includes(previous) ? previous : "";
+      select.optionsSignature = options;
+      select.targetIdentity = identity;
+    }
+    const app = connected.get(select.value);
+    const key = app ? JSON.stringify([identity, app.package, app.processInstance]) : null;
+    if ((runtimeRead?.key ?? null) !== key) runtimeRead = key ? {key, package: app.package, state: "waiting"} : null;
+    renderRuntimeConnections(row, streams);
+    renderRuntimeSnapshot(packages.length > 0);
+    if (!app || runtimeRead.state === "disconnected" || runtimeReading || Date.now() < nextRuntimeRead) return;
+
+    // Reuse Studio's normal inspector renders to pace this single read.
+    const read = runtimeRead;
+    const stillSelected = () => runtimeRead === read && chosen() === device && !document.hidden &&
+      !$("shell").classList.contains("collapsed") && online;
+    runtimeReading = true;
+    nextRuntimeRead = Date.now() + 1500;
+    api("android_stream", {serial: row.serial, leaseId: row.leaseId, package: app.package, operation: "snapshot"}, 4000)
+      .then(result => {
+        if (!stillSelected()) return;
+        read.snapshot = null;
+        if (app.processInstance && result.processInstance !== app.processInstance) {
+          read.state = "disconnected";
+          return;
+        }
+        if (result.state === "stale" || result.state === "disconnected") {
+          read.state = result.state;
+          return;
+        }
+        if (result.connected !== true || result.freshness !== "fresh" || result.state !== "connected" ||
+            typeof result.processInstance !== "string" || !sessionId.test(result.processInstance) ||
+            !Number.isSafeInteger(result.seq) || result.seq < 0 || !result.snapshot ||
+            (read.instance === result.processInstance && result.seq < read.seq)) {
+          read.state = "error";
+          return;
+        }
+        read.state = result.state;
+        read.instance = result.processInstance;
+        read.seq = result.seq;
+        const {login, route, storage} = result.snapshot;
+        read.snapshot = {login, route, storage};
+      }).catch(() => {
+        if (!stillSelected()) return;
+        read.snapshot = null;
+        read.state = "error";
+      }).finally(() => {
+        runtimeReading = false;
+        if (!stillSelected()) return;
+        const current = devicesById.get(device.key);
+        renderRuntimeConnections(current, runtimeStreams(current));
+        renderRuntimeSnapshot(true);
+      });
+  }
   function inspector(device) {
     const row = devicesById.get(device.key);
     const android = row?.model === "android";
@@ -202,6 +329,7 @@ const inventory = (() => {
     text("attached-kind", labels[device.model] + " · " + device.key.slice(-5));
     text("attached-info", row ? [translate(row), row.version, row.leaseId ? "本项目独占" : "",
       physical ? (row.paired ? "已配对" : "未配对") : ""].filter(Boolean).join(" · ") : "设备信息待刷新");
+    syncRuntime(device);
     text("attached-hint", unavailable ? "刷新以连接设备。已有布局不会自动读取屏幕。" :
       ({physical: "只操作已安装的应用。仅可停止本项目启动的进程。", simulator: "只读取已启动设备的单帧画面。需要调试输入时，请从项目启动独立会话。",
         android: watchable(row) ? "整屏预览仅保留在本页。自动刷新每秒最多一次，切到后台即停止。" :
@@ -338,6 +466,7 @@ const inventory = (() => {
     click("attached-refresh", refresh);
     click("attached-remove", removeDevice);
     click("attached-watch", toggleWatch);
+    $("attached-runtime-app").addEventListener("change", () => syncRuntime(chosen()));
     click("attached-clear", () => {
       const device = chosen();
       if (device) { stopWatch(device); delete device.still; delete device.watchFrame; device.message = ""; render(); }
@@ -366,5 +495,5 @@ const inventory = (() => {
     });
     window.addEventListener("offline", () => { stopWatches(); render(); });
   }
-  return {accepts, status, preview, inspector, wire, clear, stopWatches, watchTick, openDemo};
+  return {accepts, status, preview, inspector, wire, clear, stopWatches, watchTick, openDemo, syncRuntime};
 })();

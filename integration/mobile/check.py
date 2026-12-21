@@ -169,7 +169,9 @@ class Target:
         require(self.lease and isinstance(serial, str) and re.fullmatch(r"emulator-[0-9]+", serial))
         self.serial = serial
         require(self.android("install", "--apk", apk, timeout=100).get("installed") is True)
-        require(self.android("start", "--component", f"{PACKAGE}/.MainActivity", "--runtime").get("started") is True)
+        # Externally supplied Debug APKs may still implement only the v1 mailbox.
+        options = ("--runtime", "--stream") if args.apk is None else ("--runtime",)
+        require(self.android("start", "--component", f"{PACKAGE}/.MainActivity", *options).get("started") is True)
 
     def wait_android_resource(self, resource):
         result = self.android("wait", "--resource-id", resource, "--timeout-seconds", "45")

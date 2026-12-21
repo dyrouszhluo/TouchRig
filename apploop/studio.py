@@ -196,6 +196,12 @@ class _StudioRequest(BaseHTTPRequestHandler):
         args = self._read_json()
         if args is None:
             return
+        if action == "android_stream" and (
+                set(args) != {"serial", "leaseId", "package", "operation"}
+                or args["operation"] != "snapshot"
+                or not isinstance(args["leaseId"], str) or not SESSION_ID.fullmatch(args["leaseId"])):
+            self._error(403, "STREAM_READ_ONLY", "Studio only reads live snapshots on project leases.", 3)
+            return
         if lab and not lab.allows(action, args):
             self._error(403, "LAB_TARGET_ONLY", "This demo is limited to its two temporary devices.", 3)
             return

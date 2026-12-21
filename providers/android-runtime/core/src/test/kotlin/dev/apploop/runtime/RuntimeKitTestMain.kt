@@ -8,6 +8,7 @@ fun main() {
     testMockNetworkAndReset()
     testBoundedRedactedLogs()
     testEnvelopeValidation()
+    testRuntimeStream()
     println("RuntimeKitTestMain: all checks passed.")
 }
 

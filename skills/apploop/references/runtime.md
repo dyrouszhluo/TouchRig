@@ -4,6 +4,11 @@
 
 App 必须显式注册 Debug 通道。Swift 实现在技能的 `runtime/providers/runtime-kit`，Android 实现在 `runtime/providers/android-runtime`。业务数据、可用动作和 Mock 由该 App 注册。未接入时可检查启动和 UI，不能推断网络、登录或存储状态。注册事件和允许公开的字段适合放入证据，避免采集真实账号、凭据和完整请求体。
 
+1. iOS 模拟器通过 `session start` 启动。Android 在指定目标上用 `android start --component "$PKG/.MainActivity" --stream`，或为已启用 RuntimeKit 的进程执行 `android stream --operation connect`。Android 操作都要带目标参数，stream 还要指定包名。
+2. 动作前调用 `session stream "$SID" snapshot` 或 `android stream --serial "$SERIAL" --lease-id "$LEASE" --package "$PKG" --operation snapshot`。MCP 对应 `apploop_session_stream` 和 `apploop_android_stream`。仅在 `freshness=fresh` 时记录 `seq` 和 `processInstance`。旧版应用使用 `runtime inspect`。
+3. 操作后用原游标执行 `wait --after "$SEQ" --process-instance "$INSTANCE" --where '{"login.status":"signed-in"}' --timeout-ms 5000`。Android 用 `--operation wait`。要求 `matched=true`、`gap=false`、`freshness=fresh`，再读当前快照并核对界面。条件可能只短暂成立。超时或数据过期时记录证据，不能推定崩溃。
+4. 用 `changes` 按 `nextCursor` 翻页。返回缺口时重新取快照，原过程标为证据不全。写入回执丢失时先核对业务结果，避免换 ID 重发。结束时释放自己创建的会话和连接。
+
 对处于 running 状态的 Input Lab 会话可执行下列操作。其他项目须以自己的注册表为准。
 
 ```sh
@@ -16,7 +21,7 @@ App 必须显式注册 Debug 通道。Swift 实现在技能的 `runtime/provider
 "$APPLOOP" --project "$PROJECT" session runtime "$SID" reset
 ```
 
-只在可重置的测试环境中写入、切换账号或重置。检查请求的业务结果、Mock 命中次数和事件。操作已送达也可能得到预期的业务错误。Android 对应入口为 `android runtime --serial "$SERIAL" --lease-id "$LEASE" --package "$PKG" --operation inspect --request-id "$(uuidgen)"`。两端均支持 `inspect`、`perform`、`mock` 和 `reset`。
+只在可重置的测试环境中写入、切换账号或重置。检查请求的业务结果、Mock 命中次数和事件。操作已送达也可能得到预期的业务错误。Android 对应入口为 `android runtime --serial "$SERIAL" --lease-id "$LEASE" --package "$PKG" --operation inspect --request-id "$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"`。两端均支持 `inspect`、`perform`、`mock` 和 `reset`。
 
 ## 相册和虚拟蓝牙
 

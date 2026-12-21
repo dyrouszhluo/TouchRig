@@ -8,6 +8,20 @@
 
 图中左侧是开启自动刷新的 Android 35 模拟器，右侧是 iPad 模拟器的实时 App 窗口。笔迹由合成输入写入 PencilKit。两台设备均运行随包样例。[双端画布验收脚本](integration/studio/mobile.md)
 
+## 3.0.0-rc.1 · 让 Agent 看见 App 的状态变化
+
+在 `release/3.0` 中，iOS 模拟器和 Android 调试包可以主动推送登录态、页面、业务计数、日志和 Mock 命中。画布区分设备在线、应用已连接和数据过期。旧版 Debug SDK 可继续手动读取。
+
+```mermaid
+flowchart LR
+    A[先读状态] --> B[点击或执行已注册动作]
+    B --> C[等待业务条件成立]
+    C --> D[核对页面与数据]
+    C -->|断线或数据缺失| E[重新读取并说明缺口]
+```
+
+从运行中的会话开始，使用 [实时调试指南](docs/runtime-stream.md) 接入应用，或直接运行下方双端演示。上一版代码保存在 `release/2.0`。
+
 ## 先跑一次
 
 从本仓库根目录执行。源码和便携包均以 macOS 为目标，控制层使用 Python 3.9+ 标准库。iOS 需要 Apple Silicon Mac、完整 Xcode 与可用的 iOS Simulator runtime。仅运行 Android 时准备 [Android SDK 与 AVD](docs/android.md)、JDK 17 和 [Gradle](docs/gradle.md)。
@@ -95,7 +109,7 @@ bin/apploop --project "$PROJECT" --json scenario run "$SCENARIO" \
 | 需求 | 入口与能力边界 |
 | --- | --- |
 | 相机、麦克风、录音与 UI | [会话和无限画布](docs/09-p2.md) · [CaptureKit](providers/capture-kit/README.md) · [编译条件诊断](docs/conditions.md)。适配发生在目标 Debug 模拟器进程中，需应用包含对应采集路径。 |
-| 状态、脱敏日志与网络 Mock | [Swift RuntimeKit](providers/runtime-kit/README.md) · [Kotlin RuntimeKit](providers/android-runtime/README.md)。只公开应用主动注册的字段、动作和测试端点。 |
+| 实时状态、脱敏日志与网络 Mock | [操作和等待条件](docs/runtime-stream.md) · [Swift RuntimeKit](providers/runtime-kit/README.md) · [Kotlin RuntimeKit](providers/android-runtime/README.md)。只公开应用主动注册的字段、动作和测试端点。 |
 | 手写、图库与外设 | [原生 iPad 伴侣](docs/native-pencil.md) · [应用内虚拟 GATT](providers/gatt/README.md) · [相册导入](skills/apploop/references/runtime.md)。PencilKit 文档回执不代表 UIKit 收到真实硬件触摸。 |
 | 真机与模拟器 | [Android ADB 和 AVD](docs/android.md) · [iOS 设备管理](docs/physical.md) · [iOS 真机测试计划](docs/physical-tests.md)。现有设备须显式选定并授权。 |
 | 团队执行 | [资源池和租约](docs/pool.md) · [Mac Runner](docs/mac-runner.md)。注册主机和已评审提交，任务可以查询、取消并核对回收。 |

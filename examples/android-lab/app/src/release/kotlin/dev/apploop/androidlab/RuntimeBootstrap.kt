@@ -8,5 +8,5 @@ import android.content.Intent
  */
 object RuntimeBootstrap {
     fun attach(activity: Activity, intent: Intent?, model: AppModel) = Unit
-    fun detach() = Unit
+    fun detach(activity: Activity) = Unit
 }

@@ -301,6 +301,9 @@ class Leases:
     def stop(self, lease_id):
         with self.lock(lease_id):
             receipt = self._load(lease_id)
+            # A new connection cannot race the last sweep on this lease.
+            from .android_stream import stop_lease
+            stop_lease(self, receipt)
             for sig in (signal.SIGTERM, signal.SIGKILL):
                 state = self._process_state(receipt)
                 if state == "gone":

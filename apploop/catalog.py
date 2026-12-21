@@ -2,7 +2,7 @@
 
 from math import isfinite
 
-from . import extensions
+from . import extensions, stream_query
 
 from .session_protocol import (
     BOOLEANS, CHOICES, INTS, MEDIA_DEFAULTS, OPTIONAL, POINT_RANGES,
@@ -62,6 +62,7 @@ TOOLS = [
 
 
 _SESSION_DESCRIPTIONS = {
+    "stream": stream_query.DESCRIPTION,
     "runtime": "Inspect registered RuntimeKit observations or perform a test action, mock or reset.",
     "gatt": "Operate the app's virtual BLE GATT peripheral. Does not use the Bluetooth radio.",
     "gallery": "Import @sample, @movie or a project asset relative to apploop/media into this simulator.",
@@ -108,7 +109,11 @@ def _session_tool(action, description):
     defaults = {"start": START_DEFAULTS, "source": MEDIA_DEFAULTS, "events": {"after": 0}}.get(action, {})
     properties = {}
     for key in sorted(required | OPTIONAL.get(action, set())):
-        if key in INTS:
+        if action == "stream" and key == "operation":
+            field = {"type": "string", "enum": list(stream_query.READS)}
+        elif action == "stream" and key in stream_query.FIELDS:
+            field = dict(stream_query.FIELDS[key])
+        elif key in INTS:
             low, high = INTS[key]
             field = {"type": "integer", "minimum": low, "maximum": high}
         elif key in BOOLEANS:

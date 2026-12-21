@@ -27,7 +27,7 @@ MAX_SLOTS = 2
 MAX_LIST = 100
 EVENT_LIMIT = 200
 CONTROL_TIMEOUT = 22  # A control can observe a crash and wait for its bounded diagnosis.
-CONTROLS = {"gallery", "runtime", "gatt", "source", "pencil", "tap", "snapshot"}
+CONTROLS = {"stream", "gallery", "runtime", "gatt", "source", "pencil", "tap", "snapshot"}
 
 
 class Store:
@@ -101,6 +101,8 @@ def finish(directory, record, cleanup, error=None):
     public = record["session"]
     public.update(state="error" if error else "stopped", stage="finished", cleanup=cleanup)
     public["media"]["active"] = False
+    if "runtimeStream" in public:
+        public["runtimeStream"] = {"state": "stopped", "connected": False, "freshness": "unknown"}
     if error:
         public["error"] = error.public()
     (directory / ".endpoint").unlink(missing_ok=True)

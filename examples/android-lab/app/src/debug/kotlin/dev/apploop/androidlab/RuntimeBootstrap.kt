@@ -10,15 +10,19 @@ import dev.apploop.runtime.android.AndroidRuntimeBridge
  */
 object RuntimeBootstrap {
     private var bridge: AndroidRuntimeBridge? = null
+    private var owner: Activity? = null
 
     fun attach(activity: Activity, intent: Intent?, model: AppModel) {
         val kit = createLabRuntime(model)
-        bridge?.stop()
+        bridge?.stop(retainStreamConfiguration = owner?.isChangingConfigurations == true)
         bridge = AndroidRuntimeBridge.startIfOptedIn(activity, intent, kit)
+        owner = activity
     }
 
-    fun detach() {
-        bridge?.stop()
+    fun detach(activity: Activity) {
+        if (owner !== activity) return
+        bridge?.stop(retainStreamConfiguration = activity.isChangingConfigurations)
         bridge = null
+        owner = null
     }
 }

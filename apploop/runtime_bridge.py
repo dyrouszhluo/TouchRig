@@ -1,4 +1,4 @@
-"""An app can opt in to two small, independent Debug SDK mailboxes."""
+"""Debug RuntimeKit connection selection and legacy RuntimeKit/GATT mailboxes."""
 import json
 import os
 import stat
@@ -66,10 +66,28 @@ def prepare(worker):
             raise SessionError("SDK_UNAVAILABLE", "Cannot verify the app's Debug SDK directory.", 3) from None
 
 
+def legacy_ready(worker):
+    """A legacy bridge can respond to commands but cannot attest to liveness."""
+    if worker.docs is None:
+        return False
+    try:
+        with _folder(worker, "runtime") as fd:
+            return _read(fd, "ready.json") == {"version": 1}
+    except (OSError, SessionError):
+        return False
+
+
 def request(worker, channel, args):
     deadline = time.monotonic() + 5
     while True:
         worker.check_app()
+        stream = getattr(worker, "stream", None) if channel == "runtime" else None
+        if stream is not None and stream.status()["state"] != "waiting":
+            # Use the existing request reservation. Never fall through to the
+            # legacy mailbox after a send, a disconnect or an ambiguous timeout.
+            snapshot = stream.request(args["requestId"], args["operation"], args["params"])
+            return {"layer": "runtime-kit", "operation": args["operation"],
+                    "transport": "stream", "snapshot": snapshot}
         try:
             with _folder(worker, channel) as fd:
                 if _read(fd, "ready.json") == {"version": 1}:

@@ -130,6 +130,7 @@ class RuntimeKit(
     private val endpoints: MutableMap<String, Endpoint> = linkedMapOf()
     private val actions: MutableMap<String, Action> = linkedMapOf()
     private var resetHandler: (() -> Unit)? = null
+    private var publishListener: (() -> Unit)? = null
 
     init {
         require(maxLogs > 0) { "maxLogs must be positive." }
@@ -137,6 +138,16 @@ class RuntimeKit(
 
     fun lockRegistrations() {
         locked = true
+    }
+
+    /** Attaches the Debug transport to notifications from this kit. Call on the owning thread. */
+    fun setPublishListener(listener: (() -> Unit)?) {
+        publishListener = listener
+    }
+
+    /** Captures a new snapshot after app-owned state changes. Call on the owning thread. */
+    fun publish() {
+        publishListener?.invoke()
     }
 
     fun observeLogin(
@@ -208,6 +219,7 @@ class RuntimeKit(
         while (logs.size > maxLogs) {
             logs.removeFirst()
         }
+        publish()
     }
 
     fun registerEndpoint(
@@ -230,9 +242,11 @@ class RuntimeKit(
         val outcome = registered.outcome
         if (outcome == null) {
             registered.misses += 1
+            publish()
             return RuntimeNetworkResult.Denied
         }
         registered.hits += 1
+        publish()
         return when (outcome) {
             Outcome.SUCCESS -> RuntimeNetworkResult.Response(200, registered.success.copyOf())
             Outcome.HTTP_500 -> RuntimeNetworkResult.Response(500, registered.failure.copyOf())
@@ -310,10 +324,12 @@ class RuntimeKit(
                     message = "The runtime operation is not registered.",
                 )
             }
-            linkedMapOf(
+            val result = linkedMapOf(
                 "ok" to true,
                 "snapshot" to snapshot(),
             )
+            if (action != "inspect") publish()
+            result
         } catch (failure: Failure) {
             linkedMapOf(
                 "ok" to false,
