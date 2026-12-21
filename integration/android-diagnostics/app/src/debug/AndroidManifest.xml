@@ -1,0 +1,17 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity android:name=".ProbeActivity" android:exported="false" />
+        <activity-alias
+            android:name=".JavaCrash"
+            android:exported="true"
+            android:targetActivity=".ProbeActivity" />
+        <activity-alias
+            android:name=".NativeCrash"
+            android:exported="true"
+            android:targetActivity=".ProbeActivity" />
+        <activity-alias
+            android:name=".AnrProbe"
+            android:exported="true"
+            android:targetActivity=".ProbeActivity" />
+    </application>
+</manifest>

@@ -487,7 +487,7 @@ final class RuntimeStream: @unchecked Sendable {
         let generation = self.generation
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            let reply = outbox.permits(generation) ? runtime?.handleStreamRequest(line) : nil
+            let reply = outbox.permits(generation) ? runtime?.handleAuthenticatedStreamRequest(line) : nil
             queue.async { [weak self] in
                 guard let self else { return }
                 mainRequestPending = false

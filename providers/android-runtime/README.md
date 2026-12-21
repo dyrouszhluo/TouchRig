@@ -11,7 +11,9 @@ Debug-only Kotlin RuntimeKit with the AppLoop v1 file mailbox and authenticated 
 
 Use `debugImplementation` for the Android bridge and declare `android.permission.INTERNET` in the app's Debug manifest. Register allowlisted observations, actions, log events, and mock endpoints before starting the bridge. Use RuntimeKit APIs and the registered app state on the main thread. Call `kit.publish()` after changing registered state when the change has no RuntimeKit operation or event. RuntimeKit automatically publishes registered logs, registered network hits and misses, and successful mutations. Each publication captures a full snapshot at the call site while the stream is active.
 
-Stop the bridge when the Activity detaches. Pass `retainStreamConfiguration = true` when the Activity is recreating for a configuration change, then start the replacement bridge with the same opted-in Intent. Its new connection keeps the process instance and sequence, authenticates with a fresh nonce, and sends the replacement Activity's current state. Socket I/O, heartbeat transmission, and reconnect backoff run on background threads. Apply app-specific state retention separately if the Activity model must persist across recreation.
+See [RuntimeKit action traces](../../docs/runtime-traces.md) for registering evidence and carrying action context into callbacks.
+
+Stop the bridge when the Activity detaches. Pass `retainStreamConfiguration = true` when the Activity is recreating for a configuration change, then start the replacement bridge with the same opted-in Intent. Its new connection keeps the process instance and continues the snapshot and log sequences, authenticates with a fresh nonce, and sends the replacement Activity's current state. Socket I/O, heartbeat transmission, and reconnect backoff run on background threads. Apply app-specific state retention separately if the Activity model must persist across recreation.
 
 ## Host enrollment
 

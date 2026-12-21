@@ -27,6 +27,8 @@ runtime.registerAction("select", arguments: ["alias": ["demo-a", "demo-b"]]) {
     attempts += 1
     count += 1
     alias = $0["alias"]!
+    precondition(runtime.captureTrace() == nil)
+    runtime.log("state.changed")
 }
 runtime.registerAction("fail") { _ in throw SimulatedFailure() }
 runtime.registerReset {
@@ -103,6 +105,8 @@ precondition(hidden["route"] is NSNull)
 
 let selected = try execute(3, "perform", ["name": "select", "args": ["alias": "demo-b"]])
 precondition(snapshot(selected)["storage"] as? [String: Int] == ["count": 1])
+let fileLogs = snapshot(selected)["logs"] as! [[String: Any]]
+precondition(fileLogs.count == 3 && fileLogs.allSatisfy { $0["traceId"] == nil })
 bridge.poll()
 try send(1, "perform", ["name": "select", "args": ["alias": "demo-a"]])
 bridge.poll()

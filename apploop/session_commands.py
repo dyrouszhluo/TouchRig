@@ -38,6 +38,9 @@ def add_parsers(subparsers):
         "pencil": "Submit Pencil input or inspect Pencil status",
         "tap": "Tap a visible accessibility target",
         "snapshot": "List visible accessibility elements",
+        "debug": "Debug this session's app through LLDB",
+        "lldb": "Run an explicitly authorized command on the local stopped debugger (terminal only)",
+        "timeline": "Inspect recent actions or a retained incident",
         "stream": "Read or wait for live RuntimeKit state",
         "runtime": "Inspect or control an app with RuntimeKit",
         "gatt": "Control a virtual BLE peripheral in the target app",
@@ -55,6 +58,9 @@ def add_parsers(subparsers):
             parser.add_argument("--microphone", action="store_true")
             parser.add_argument("--allow-device", dest="allowDevice", action="store_true")
         elif action == "start":
+            parser.add_argument("--debug", default=None, action="store_true", help="Attach LLDB before launch")
+            parser.add_argument("--breakpoints", type=json.loads, help="Initial Debug breakpoints (JSON array)")
+            parser.add_argument("--stop-on-entry", dest="stopOnEntry", default=None, action="store_true")
             parser.add_argument("--demo", action="store_true", default=None, help="Build the bundled Input Lab")
             parser.add_argument("--model", choices=CHOICES["model"])
             parser.add_argument("--name")
@@ -73,6 +79,20 @@ def add_parsers(subparsers):
             parser.add_argument("--action", choices=CHOICES["action"], default="stroke")
             parser.add_argument("--points", metavar="FILE",
                                 help="Read the stroke JSON array from FILE or - for stdin")
+        elif action == "debug":
+            from .debug_session import OPERATIONS
+            parser.add_argument("operation", choices=OPERATIONS)
+            parser.add_argument("--params", type=json.loads, help="JSON debugger arguments")
+            parser.add_argument("--request-id", dest="requestId")
+        elif action == "lldb":
+            parser.add_argument("sessionId", metavar="SESSION_ID")
+            parser.add_argument("--allow-native-command", action="store_true", required=True)
+        elif action == "timeline":
+            from .trace_tools import OPERATIONS
+            parser.add_argument("operation", choices=OPERATIONS)
+            parser.add_argument("--after", type=int)
+            parser.add_argument("--limit", type=int)
+            parser.add_argument("--action-id", dest="actionId")
         elif action == "stream":
             from .stream_query import READS
             parser.add_argument("operation", choices=READS)
@@ -142,6 +162,14 @@ def call(engine, args):
         key: value for key, value in vars(args).items()
         if key not in {"cmd", "session_action", "project", "json"} and value is not None
     }
+    if action == "lldb":
+        from .sessions import local_lldb
+        return local_lldb(engine.project, args.sessionId, args.allow_native_command)
+    if action == "debug":
+        from .debug_session import writes
+        options = params.get("params", {})
+        if type(options) is dict and writes(params["operation"], options):
+            params.setdefault("requestId", uuid.uuid4().hex)
     if "requestId" in REQUIRED[action] and "requestId" not in params:
         params["requestId"] = uuid.uuid4().hex
     if action == "pencil":

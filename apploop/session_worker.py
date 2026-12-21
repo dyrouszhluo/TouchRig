@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .app_exit import Launch, alive
 from .core import _atomic_json
+from .debug_session import SessionDebugger
 from .preview import Preview
 from .ui_checks import check_evidence
 from .session_protocol import (
@@ -92,6 +93,9 @@ class Worker:
         self.docs_identity = None
         self.token = secrets.token_hex(32)
         self.stream = None
+        self.timeline = None
+        self.action_id = None
+        self.debugger = SessionDebugger(self)
         self._legacy_ready = False
         self._probe_after = 0.0
         self.readers = threading.BoundedSemaphore(8)
@@ -119,9 +123,14 @@ class Worker:
             raise self.exit_error
         if self.launch and not app_alive(self.launch.pid):
             # Share one diagnosis between an in-flight bridge request and the terminal record.
+            if getattr(self, "timeline", None):
+                self.timeline.event("lifecycle", {"state": "exited"})
+                self.timeline.freeze("APP_EXITED")
             self.stage("diagnose_exit", "The app exited. Checking for a matching crash report.")
             details = self.launch.diagnose(self.cancelled)
             self.check_cancelled()
+            if getattr(self, "timeline", None) and details["code"] == "APP_CRASHED":
+                self.timeline.freeze("APP_CRASHED")
             self.exit_error = SessionError(details["code"], details["message"], 4, crash=details.get("crash"))
             raise self.exit_error
 
@@ -193,6 +202,7 @@ class Worker:
         try:
             while time.monotonic() < deadline:
                 self.check_app()
+                self.debugger.require_running()
                 self._check_docs()
                 raw = read_json(response, private=False)
                 if raw and raw.get("id") == request_id:
@@ -235,7 +245,19 @@ class Worker:
             if self.stream is not None:
                 summary = self._connection(self.stream.status())
                 fields["runtimeStream"] = {key: summary[key] for key in (
-                    "state", "connected", "freshness", "processInstance", "seq")}
+                    "state", "connected", "freshness", "processInstance", "seq", "staleReason") if key in summary}
+                if summary["ageMs"] is not None:
+                    previous = public.get("runtimeStream", {})
+                    fields["runtimeStream"]["observedAt"] = (
+                        previous["observedAt"] if previous.get("seq") == summary["seq"] and "observedAt" in previous
+                        else round(time.time() - summary["ageMs"] / 1000, 3))
+            if self.debugger.used:
+                fields["debugger"] = self.debugger.status()
+            if self.timeline and self.stream:
+                connection = fields["runtimeStream"]["state"]
+                if (connection in ("stale", "disconnected", "connected")
+                        and public.get("runtimeStream", {}).get("state") != connection):
+                    self.timeline.event("lifecycle", {"state": connection})
             if self.lab:
                 fields["lab"] = self.lab
             if event or any(public.get(key) != value for key, value in fields.items()):
@@ -246,6 +268,11 @@ class Worker:
             return public
 
     def _control(self, action, args):
+        if action == "debug":
+            result = self.debugger.invoke(args["operation"], args["params"])
+            status = self.debugger.status()
+            return None, {**result, **status, "debugger": status}
+        self.debugger.require_running()
         if action in ("runtime", "gatt"):
             from .runtime_bridge import request
             fields = request(self, action, args)
@@ -328,14 +355,20 @@ class Worker:
                     raise SessionError("CONTROL_INTERRUPTED", "A prior attempt reserved this request.", 4)
                 reservation = {"fingerprint": fingerprint, "sessionId": self.session_id}
                 _atomic_json(path, reservation)
+        if action == "timeline":
+            from .trace_tools import read
+            return ok(**read(self.directory, args, self.timeline), platform="ios", sessionId=self.session_id)
         if action == "stream":
             from .stream_query import query
             if self.stream is None:
                 raise SessionError("SDK_UNAVAILABLE", "No stream for this session.", 3)
             result = self._connection(query(self.stream, args))
+            if getattr(self, "debugger", None) and self.debugger.used:
+                result["debugger"] = self.debugger.status()
             _ready(self.current()["session"], action)
             return ok(**result, platform="ios", sessionId=self.session_id)
         if action == "preview":
+            self.debugger.require_running()
             if self.preview is None:
                 raise SessionError("PREVIEW_UNAVAILABLE", "The app preview is unavailable.", 3)
             self.device.verify_ownership()
@@ -343,9 +376,15 @@ class Worker:
             image = self.preview.capture(self.cancelled)
             _ready(self.current()["session"], action)
             return image
+        trace = self.timeline and (action != "debug" or "requestId" in args)
+        action_id = self.timeline.begin(action, args) if trace else None
         try:
             self.check_cancelled()
-            event, fields = self._control(action, args)
+            self.action_id = action_id
+            try:
+                event, fields = self._control(action, args)
+            finally:
+                self.action_id = None
             self.collect()
             public = self.publish(event)
             reply = ok(**fields)
@@ -356,6 +395,12 @@ class Worker:
             reply = failure(exc)
         except InterruptedError:
             reply = failure(SessionError("SESSION_NOT_RUNNING", "The session is stopping.", 3))
+        if action_id:
+            code = reply.get("error", {}).get("code")
+            self.timeline.finish(action_id, ok=reply.get("ok") is True, code=code)
+            reply["actionId"] = action_id
+        if self.debugger.stopped.is_set():
+            reply["debugger"] = self.debugger.status()
         if path is not None:
             with self.store.lock():
                 _atomic_json(path, {**reservation, "reply": reply})
@@ -401,7 +446,12 @@ class Worker:
 
     def _reply(self, conn, action, args):
         try:
-            reply = self.handle(action, args)
+            if action == "_native_lldb" and isinstance(args, dict) and args.get("sessionId") == self.session_id:
+                self.check_app()
+                reply = ok(**self.debugger.local(args.get("command")))
+                self.publish()
+            else:
+                reply = self.handle(action, args)
         except SessionError as exc:
             reply = failure(exc)
         except Exception:
@@ -416,7 +466,14 @@ class Worker:
     def run(self, stack):
         from .device import Device
         from .live import Relay, prepare
+        from .timeline import Timeline
+        from .provenance import measure, tree_digest
+        self.timeline = stack.enter_context(Timeline(self.directory))
+        self.timeline.event("lifecycle", {"state": "starting"})
+        stack.callback(self.timeline.event, "lifecycle", {"state": "stopped"})
         self.stage("build_app", "Building the simulator app.")
+        project = ROOT / "examples" / "input-lab" if self.params["demo"] else self.store.project
+        before = tree_digest(project, source=True, cancelled=self.cancelled)
         app, bundle = self.app()
         self.stage("build_providers", "Building simulator input bridges.")
         dylibs = self.providers()
@@ -426,6 +483,7 @@ class Worker:
         stack.enter_context(self.device)
         self.device.release_boot_lock()
         self.stage("installing", "Installing the simulator app.")
+        provenance = measure(project, app, self.device, before, "fixed", self.cancelled)
         self.docs = self.device.install(app, bundle)
         meta = self.docs.lstat()
         self.docs_identity = (meta.st_dev, meta.st_ino)
@@ -441,17 +499,25 @@ class Worker:
             environment.update(self.preview.env)
         from .runtime_stream import RuntimeStream
         from .inventory import _key
-        self.stream = stack.enter_context(RuntimeStream("ios", bundle))
+        self.stream = stack.enter_context(RuntimeStream("ios", bundle, on_state=self.timeline.observe))
+        stack.callback(self.debugger.close)
         environment.update(APPLOOP_STREAM_PORT=str(self.stream.port), APPLOOP_STREAM_KEY=self.stream.key)
         self.stage("launching", "Launching the simulator app.", bundleId=bundle,
-                   deviceKey=_key("simulator", self.device.udid))
+                   deviceKey=_key("simulator", self.device.udid), provenance=provenance)
         started = time.time()
-        app_pid = self.device.launch(bundle, environment, dylibs)
+        launch_flags = {"wait_for_debugger": True} if self.params.get("debug") else {}
+        app_pid = self.device.launch(bundle, environment, dylibs, **launch_flags)
         if type(app_pid) is not int or app_pid <= 1:
             raise SessionError("LAUNCH_FAILED", "The app launch returned an invalid process identifier.", 4)
         self.stream.bind_pid(app_pid)
         self.launch = Launch(app, bundle, self.device.udid, started, app_pid)
         self.check_app()
+        if self.params.get("debug"):
+            self.stage("attaching", "Attaching LLDB before the app starts.")
+            self.debugger.invoke("attach", {"waitForDebugger": True,
+                                           "stopOnEntry": self.params.get("stopOnEntry", False),
+                                           "breakpoints": self.params.get("breakpoints", [])})
+            self.publish()
         options = {key: self.params[key] for key in MEDIA_DEFAULTS}
         try:
             self.relay.start(options)
@@ -465,7 +531,8 @@ class Worker:
         listener.settimeout(POLL_INTERVAL)
         _atomic_json(self.directory / ".endpoint", {"port": listener.getsockname()[1], "token": self.token})
         self.stage("running", "Simulator session is running.", state="running")
-        if self.params["demo"]:
+        self.timeline.event("lifecycle", {"state": "running"})
+        if self.params["demo"] and not self.debugger.stopped.is_set():
             deadline = time.monotonic() + 4
             while time.monotonic() < deadline:
                 self.check_app()
@@ -476,6 +543,8 @@ class Worker:
                 except SessionError:
                     if self.exit_error:
                         raise
+                    if self.debugger.stopped.is_set():
+                        break
                 time.sleep(0.2)
         while True:
             self.check_app()

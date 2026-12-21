@@ -26,7 +26,7 @@ TOOLS = [
 # providers, approvals, signing or runner administration from a web page.
 STUDIO_TOOLS = frozenset({
     "devices_list", "devices_preview", "android_emulator_start", "android_emulator_stop",
-    "android_start", "android_stop", "android_preview", "android_snapshot", "android_tap", "android_stream",
+    "android_start", "android_stop", "android_preview", "android_snapshot", "android_tap", "android_stream", "android_timeline",
     "physical_status", "physical_start", "physical_stop",
 })
 

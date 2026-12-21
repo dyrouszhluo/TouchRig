@@ -12,6 +12,7 @@ xcuserdata/
 *.xcresult/
 **/DerivedData/
 examples/android-lab/**/build/
+integration/android-diagnostics/**/build/
 providers/android-runtime/**/build/
 *.keystore
 *.jks

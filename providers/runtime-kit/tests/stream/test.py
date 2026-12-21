@@ -122,11 +122,29 @@ def exercise(listener, process, key):
 
     mock, = peer.exchange("3" * 32, "mock", endpoint="profile", outcome="success", state_count=1)
     assert mock["seq"] == 6 and mock["snapshot"]["network"]["profile"]["outcome"] == "success"
-    hit, logged, fetched = peer.exchange("4" * 32, "perform", name="fetch", state_count=3)
-    assert hit["seq"] == 7 and hit["snapshot"]["network"]["profile"]["hits"] == 1
-    assert not hit["snapshot"]["logs"]
-    assert logged["seq"] == 8 and logged["snapshot"]["logs"][0]["event"] == "profile.fetched"
-    assert fetched["seq"] == 9
+    fetch_id = "4" * 32
+    states = peer.exchange(fetch_id, "perform", name="fetch", state_count=10)
+    assert [state["seq"] for state in states] == list(range(7, 17))
+    fetched = states[-1]
+    assert fetched["snapshot"]["network"]["profile"]["hits"] == 1
+    logs = fetched["snapshot"]["logs"]
+    assert [row["event"] for row in logs] == [
+        "network.request.started", "profile.fetched", "callback.unbound", "storage.save.succeeded",
+        "storage.save.failed", "storage.readback", "network.request.completed", "callback.done",
+    ]
+    assert [row.get("traceId") for row in logs] == [
+        fetch_id, fetch_id, None, fetch_id, fetch_id, fetch_id, fetch_id, None,
+    ]
+    assert logs[0]["fields"] == {"endpoint": "profile"}
+    assert logs[3]["fields"] == logs[4]["fields"] == {"storageKey": "count"}
+    assert logs[5]["fields"] == {"storageKey": "count", "matched": False}
+    completed = logs[6]["fields"].copy()
+    assert 0 <= completed.pop("latencyMs") <= 3_600_000
+    assert completed == {
+        "endpoint": "profile", "statusClass": "2xx", "retries": 100,
+        "cancelled": False, "mockMatched": True,
+    }
+    assert "private" not in json.dumps(fetched)
 
     peer.request("5" * 32, "perform", name="unregistered")
     failed = peer.reply("5" * 32)
@@ -141,7 +159,7 @@ def exercise(listener, process, key):
 
     peer = accept()
     reconnected = peer.read()
-    assert reconnected["type"] == "state" and reconnected["seq"] > 9
+    assert reconnected["type"] == "state" and reconnected["seq"] > fetched["seq"]
     assert reconnected["snapshot"]["storage"] == {"count": 3, "mutations": 1}
     peer.request("6" * 32, "perform", name="stall")
     assert peer.reply("6" * 32)["error"] == {"code": "DUPLICATE_REQUEST"}
@@ -160,8 +178,12 @@ def exercise(listener, process, key):
     reset, = peer.exchange("8" * 32, "reset", state_count=1)
     assert reset["snapshot"]["storage"]["count"] == 0
     assert not reset["snapshot"]["logs"] and reset["snapshot"]["network"]["profile"]["hits"] == 0
-    stopping, = peer.exchange("9" * 32, "perform", name="stop", state_count=1)
+    _, stopping = peer.exchange("9" * 32, "perform", name="stop", state_count=2)
     assert stopping["seq"] > reset["seq"]
+    assert stopping["snapshot"]["logs"] == [{
+        "sequence": logs[-1]["sequence"] + 1, "traceId": "9" * 32,
+        "level": "info", "event": "callback.done", "fields": {},
+    }]
     peer.assert_closed(allow_heartbeat=True)
     peer.connection.close()
     listener.settimeout(0.5)

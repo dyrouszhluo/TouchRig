@@ -8,8 +8,10 @@
   <link rel="icon" href="icons.svg#brand" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="virtual-pencil.css">
+  <link rel="stylesheet" href="evidence.css">
   <script src="inventory.js" defer></script>
   <script src="virtual-pencil.js" defer></script>
+  <script src="evidence.js" defer></script>
   <script src="studio.js" defer></script>
 </head>
 <body>
@@ -55,7 +57,26 @@
     </div>
     <section id="timeline" class="timeline" aria-label="时间线">
       <button id="timeline-toggle" class="timeline-toggle floating" aria-label="时间线" aria-controls="timeline-body" aria-expanded="false"><svg aria-hidden="true"><use href="icons.svg#timeline"></use></svg><span>时间线</span><svg class="timeline-chevron" aria-hidden="true"><use href="icons.svg#chevron"></use></svg></button>
-      <div id="timeline-body" class="timeline-body floating" hidden><div class="timeline-heading"><strong>会话事件</strong><span id="timeline-device"></span></div><p id="timeline-empty"></p><ol id="events"></ol></div>
+      <div id="timeline-body" class="timeline-body floating" hidden>
+        <div class="timeline-heading"><strong>时间线</strong><span id="timeline-device"></span></div>
+        <nav id="evidence-views" class="evidence-views" aria-label="时间线视图" hidden>
+          <button type="button" data-evidence-view="live" aria-pressed="true">现场</button>
+          <button type="button" data-evidence-view="incident" aria-pressed="false">故障窗口</button>
+          <button type="button" data-evidence-view="session" aria-pressed="false">会话日志</button>
+        </nav>
+        <section id="evidence-panel" aria-label="现场证据" hidden>
+          <div class="evidence-summary"><span id="evidence-age"></span><button id="evidence-refresh" type="button" class="text-button">刷新</button></div>
+          <p id="evidence-status" class="evidence-status" role="status" hidden></p>
+          <div id="evidence-detail" class="evidence-detail" hidden>
+            <div class="evidence-detail-heading"><strong id="evidence-detail-title"></strong><button id="evidence-back" class="text-button" type="button">返回时间线</button></div>
+            <p id="evidence-detail-outcome"></p>
+            <p id="evidence-detail-missing"></p>
+          </div>
+          <ol id="evidence-rows" aria-label="现场事件"></ol>
+          <button id="evidence-more" type="button" class="text-button" hidden>读取更早记录</button>
+        </section>
+        <div id="legacy-timeline"><p id="timeline-empty"></p><ol id="events" aria-label="会话事件"></ol></div>
+      </div>
     </section>
     <button id="overview" class="overview floating" title="点按或拖动以定位画布" aria-label="画布概览，点按定位">
       <div class="overview-label">概览</div><svg id="overview-map" viewBox="0 0 132 60" aria-hidden="true"></svg>
@@ -124,6 +145,14 @@
       <p id="runtime-connection" class="connection-status" role="status" hidden></p>
       <p id="session-error" class="error-copy" hidden></p>
       <button id="session-action" class="primary session-action"></button>
+      <section id="debug-context" class="inspector-section debug-context" aria-label="调试现场" hidden>
+        <div class="section-title"><h2>调试现场</h2><span id="debug-state" class="debug-state"></span></div>
+        <p id="debug-reason" class="hint" hidden></p>
+        <dl id="debug-provenance" class="debug-provenance" hidden></dl>
+        <button id="debug-stack-read" class="secondary" type="button" hidden>读取调用栈</button>
+        <p id="debug-stack-status" class="hint" role="status" hidden></p>
+        <ol id="debug-stack" class="debug-stack" aria-label="调用栈" hidden></ol>
+      </section>
       <section class="inspector-section">
         <h2>媒体输入</h2>
         <p id="media-hint" class="hint">启动设备后可应用输入源。</p>

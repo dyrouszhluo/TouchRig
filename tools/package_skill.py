@@ -46,7 +46,7 @@ def package_skill(dest: Path, repo_root: Path) -> Path:
     # platform specific and may be absent from older source distributions.
     optional_items = (
         "docs", "integration/p1", "integration/mobile", "integration/studio", "integration/delivery",
-        "integration/android-jvm", "integration/capture-kit",
+        "integration/android-jvm", "integration/capture-kit", "integration/debugger", "integration/android-diagnostics",
         "integration/mac_runner", "integration/pencil-only", "integration/pencil-native",
         "tools/delivery-adapters",
     )

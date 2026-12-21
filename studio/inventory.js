@@ -248,12 +248,14 @@ const inventory = (() => {
     note.hidden = !message;
   }
 
+  const runtimeVisible = () => !document.hidden &&
+    (!$("shell").classList.contains("collapsed") || !$("timeline-body").hidden);
+
   function syncRuntime(device) {
     const row = device && devicesById.get(device.key);
     const streams = runtimeStreams(row);
-    const visible = !document.hidden && !$("shell").classList.contains("collapsed");
     const connected = new Map();
-    if (visible && device === chosen() && watchable(row)) {
+    if (runtimeVisible() && device === chosen() && watchable(row)) {
       for (const stream of streams) if (stream.connected === true && stream.state === "connected") {
         connected.set(stream.package, stream);
       }
@@ -279,8 +281,7 @@ const inventory = (() => {
 
     // Reuse Studio's normal inspector renders to pace this single read.
     const read = runtimeRead;
-    const stillSelected = () => runtimeRead === read && chosen() === device && !document.hidden &&
-      !$("shell").classList.contains("collapsed") && online;
+    const stillSelected = () => runtimeRead === read && chosen() === device && runtimeVisible() && online;
     runtimeReading = true;
     nextRuntimeRead = Date.now() + 1500;
     api("android_stream", {serial: row.serial, leaseId: row.leaseId, package: app.package, operation: "snapshot"}, 4000)
@@ -305,6 +306,8 @@ const inventory = (() => {
         read.state = result.state;
         read.instance = result.processInstance;
         read.seq = result.seq;
+        read.ageMs = Number.isFinite(result.ageMs) && result.ageMs >= 0 ? result.ageMs : null;
+        read.sampledAt = Date.now();
         const {login, route, storage} = result.snapshot;
         read.snapshot = {login, route, storage};
       }).catch(() => {
@@ -317,7 +320,19 @@ const inventory = (() => {
         const current = devicesById.get(device.key);
         renderRuntimeConnections(current, runtimeStreams(current));
         renderRuntimeSnapshot(true);
+        renderTimeline();
       });
+  }
+  function evidenceTarget(device) {
+    const row = device && devicesById.get(device.key);
+    if (!watchable(row) || document.hidden) return null;
+    const app = runtimeStreams(row).find(stream => stream.package === $("attached-runtime-app").value &&
+      stream.connected === true && stream.state === "connected" && sessionId.test(stream.processInstance));
+    if (!app || runtimeRead?.package !== app.package || runtimeRead.state === "disconnected") return null;
+    const key = JSON.stringify([device.key, row.serial, row.leaseId, app.package, app.processInstance]);
+    const ageMs = Number.isFinite(runtimeRead.ageMs) ? runtimeRead.ageMs + Date.now() - runtimeRead.sampledAt : null;
+    return {key, action: "android_timeline", args: {serial: row.serial, leaseId: row.leaseId,
+      package: app.package}, stream: {ageMs}};
   }
   function inspector(device) {
     const row = devicesById.get(device.key);
@@ -466,7 +481,10 @@ const inventory = (() => {
     click("attached-refresh", refresh);
     click("attached-remove", removeDevice);
     click("attached-watch", toggleWatch);
-    $("attached-runtime-app").addEventListener("change", () => syncRuntime(chosen()));
+    $("attached-runtime-app").addEventListener("change", () => {
+      syncRuntime(chosen());
+      renderTimeline();
+    });
     click("attached-clear", () => {
       const device = chosen();
       if (device) { stopWatch(device); delete device.still; delete device.watchFrame; device.message = ""; render(); }
@@ -495,5 +513,5 @@ const inventory = (() => {
     });
     window.addEventListener("offline", () => { stopWatches(); render(); });
   }
-  return {accepts, status, preview, inspector, wire, clear, stopWatches, watchTick, openDemo, syncRuntime};
+  return {accepts, status, preview, inspector, wire, clear, stopWatches, watchTick, openDemo, syncRuntime, evidenceTarget};
 })();

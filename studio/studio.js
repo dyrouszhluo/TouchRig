@@ -57,6 +57,7 @@ async function request(path, args, timeout = 15000, keepalive = false) {
 }
 const bridgeCalls = new Set(["tap", "snapshot", "runtime", "gatt", "pencil"]);
 const api = (action, args, timeout = bridgeCalls.has(action) ? 24000 : 15000) => request(`/api/${action}`, args, timeout);
+const evidence = createStudioEvidence({ api, onLegacy: () => { renderTimeline(); loadEvents(); } });
 
 let devices = [
   { key: "demo-phone", model: "iphone", name: "iPhone · 相机测试", demo: true, x: 0, y: 0, template: true },
@@ -1111,14 +1112,14 @@ const runtimeLoginLabels = {
 const runtimeRouteLabels = { home: "首页 (home)", profile: "个人资料 (profile)", settings: "设置 (settings)" };
 const runtimeStreamLabels = {
   waiting: "等待连接", legacy: "可手动读取", connected: "已连接 · 最新",
-  stale: "已连接 · 数据过期", disconnected: "未连接", stopped: "已停止", error: "读取失败"
+  paused: "调试器已暂停 · 上次状态", stale: "已连接 · 数据过期", disconnected: "未连接", stopped: "已停止", error: "读取失败"
 };
 function setRuntimeConnection(element, stream, prefix = "") {
   const state = stream?.state;
   const label = Object.hasOwn(runtimeStreamLabels, state) ? prefix + runtimeStreamLabels[state] : "";
   if (element.textContent !== label) element.textContent = label;
   element.hidden = !label;
-  element.dataset.tone = state === "connected" ? "fresh" : ["stale", "error"].includes(state) ? "stale" : "";
+  element.dataset.tone = state === "connected" ? "fresh" : ["stale", "paused", "error"].includes(state) ? "stale" : "";
 }
 
 function freshRuntimeStream(device) {
@@ -1772,11 +1773,22 @@ async function galleryImport(asset) {
 }
 
 function renderTimeline() {
-  if ($("timeline-body").hidden) return;
   const device = chosen();
-  const s = device?.session;
+  const attached = inventory.accepts(device);
+  const s = attached ? null : device?.session;
+  const stream = s?.runtimeStream;
+  const android = attached ? inventory.evidenceTarget(device) : null;
+  const target = android || (s && sessionId.test(s.id) && {
+    key: JSON.stringify([device.key, s.id, stream?.processInstance]),
+    action: "timeline", args: {sessionId: s.id}
+  });
+  const open = !$("timeline-body").hidden;
+  evidence.sync({target: target || null, stream: android?.stream || stream, session: s,
+    open, online: online && !document.hidden, legacy: !attached, active: !!android || isBusy(device)});
+  if (!open) return;
+  text("timeline-device", android?.args.package ? `${device.name} · ${android.args.package}` : device?.name ?? "");
+  if (!evidence.showingLegacy()) return;
   const state = eventLists.get(s?.id);
-  text("timeline-device", device?.name ?? "");
   showText("timeline-empty", !s ? "启动会话后将显示事件。" : state?.error ||
     (state?.events.length ? "" : state?.loaded ? "暂无事件。" : "正在读取会话事件…"));
   if (timelineView?.session === s?.id && timelineView?.events === state?.events) return;
@@ -1803,7 +1815,8 @@ function renderTimeline() {
 function shouldLoadEvents() {
   const device = chosen();
   const s = device?.session;
-  return !$("timeline-body").hidden || !!s && !isBusy(device) && !eventLists.get(s.id)?.terminal;
+  return !!s && (!$("timeline-body").hidden && evidence.showingLegacy() ||
+    !isBusy(device) && !eventLists.get(s.id)?.terminal);
 }
 
 async function loadEvents() {
@@ -2247,6 +2260,7 @@ function setInspector(open, focus = chosen()) {
   $("inspector-toggle").setAttribute("aria-expanded", String(open));
   if (!open && $("inspector").contains(document.activeElement)) $("inspector-toggle").focus();
   renderInspector();
+  renderTimeline();
   requestAnimationFrame(() => {
     refreshView();
     previewTick();
@@ -2455,10 +2469,9 @@ function wire() {
     $("timeline-body").hidden = !opening;
     $("timeline-toggle").setAttribute("aria-expanded", String(opening));
     save();
-    if (opening) {
-      renderTimeline();
-      loadEvents();
-    }
+    if (inventory.accepts(chosen())) inventory.syncRuntime(chosen());
+    renderTimeline();
+    if (opening && shouldLoadEvents()) loadEvents();
   });
 
   for (const button of document.querySelectorAll("[data-mode]")) {
@@ -2614,6 +2627,7 @@ function wire() {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) interruptPencil();
     renderInspector();
+    renderTimeline();
     previewTick();
     if (document.hidden) flushLayout();
     else {

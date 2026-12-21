@@ -641,7 +641,7 @@ class Device:
 
         return Path(stdout.strip())
 
-    def launch(self, bundle: str, env: dict[str, str], dylibs: list[Path]) -> int:
+    def launch(self, bundle: str, env: dict[str, str], dylibs: list[Path], *, wait_for_debugger=False) -> int:
         """Launch installed app with SIMCTL_CHILD_* env and optional injected dylibs, returning PID."""
         _check_cancelled(self._cancelled)
         udid = self._require_udid()
@@ -667,7 +667,7 @@ class Device:
             raise DeviceError("app was not installed by this device lease")
 
         rc, stdout, stderr = _run_simctl(
-            ["launch", udid, valid_bundle],
+            ["launch", *(["--wait-for-debugger"] if wait_for_debugger else []), udid, valid_bundle],
             timeout=SIMCTL_LAUNCH_TIMEOUT,
             cancelled=self._cancelled,
             env=child_env,

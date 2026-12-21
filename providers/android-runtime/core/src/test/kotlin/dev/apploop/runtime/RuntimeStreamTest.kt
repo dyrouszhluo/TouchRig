@@ -29,7 +29,16 @@ fun testRuntimeStream() {
     val runtime = RuntimeKit()
     var counter = 0
     runtime.observeStorage("counter", RuntimeField.IntField) { RuntimeValue.IntValue(counter) }
-    runtime.registerAction("increment") { counter += 1 }
+    runtime.registerAction("increment") {
+        counter += 1
+        runtime.log("fixture")
+        val trace = checkNotNull(runtime.captureTrace())
+        dispatcher.execute {
+            check(runtime.captureTrace() == null)
+            runtime.withTrace(trace) { runtime.recordStorage("counter", RuntimeStorageObservation.SaveSucceeded) }
+            runtime.log("fixture")
+        }
+    }
     runtime.registerLog("fixture")
     runtime.registerEndpoint("fixture", ByteArray(0))
 
@@ -77,11 +86,18 @@ fun testRuntimeStream() {
                 val networkState = peer.assertState(sequence = 5, counter = 8)
                 check(networkState.contains("\"misses\":1"))
                 check(networkState.contains("\"event\":\"fixture\""))
+                check(!networkState.contains("traceId"))
 
                 peer.request(mutationId, "perform", mapOf("name" to "increment"))
-                val result = listOf(peer.readSkippingHeartbeats(), peer.readSkippingHeartbeats())
-                check(result.any { it.contains("\"seq\":6") && it.contains("\"counter\":9") })
-                check(result.any { it.contains("\"type\":\"reply\"") && it.contains("\"ok\":true") })
+                val result = List(5) { peer.readSkippingHeartbeats() }
+                val actionState = result.single { it.contains("\"seq\":6,") }
+                check(actionState.contains("\"counter\":9"))
+                check(actionState.contains("\"traceId\":\"$mutationId\""))
+                val reply = result.single { it.contains("\"type\":\"reply\"") }
+                check(reply.contains("\"ok\":true") && reply.contains("\"traceId\":\"$mutationId\""))
+                val callbackState = result.single { it.contains("\"seq\":9,") }
+                check(callbackState.contains("\"event\":\"storage.save.succeeded\""))
+                check(Regex("\"traceId\":\"$mutationId\"").findAll(callbackState).count() == 2)
 
                 val blocking = CountDownLatch(1)
                 dispatcher.execute {
@@ -105,7 +121,7 @@ fun testRuntimeStream() {
                 check(field(hello, "nonce") != nonce)
                 check(field(hello, "processInstance") == processInstance)
                 peer.challenge(hello)
-                peer.assertState(sequence = 7, counter = 9)
+                peer.assertState(sequence = 10, counter = 9)
                 peer.request(mutationId, "perform", mapOf("name" to "increment"))
                 val duplicate = peer.readSkippingHeartbeats()
                 check(duplicate.contains("\"id\":\"$mutationId\""))
@@ -122,6 +138,37 @@ fun testRuntimeStream() {
                 server.accept().use { error("A closed lease reconnected.") }
             } catch (_: SocketTimeoutException) {
                 // An intentional host close releases the connection instead of retrying it.
+            }
+        }
+
+        server.soTimeout = 5_000
+        val replacement = RuntimeKit()
+        replacement.observeStorage("counter", RuntimeField.IntField) { RuntimeValue.IntValue(0) }
+        replacement.registerLog("replacement.ready")
+        replacement.registerLog("replacement.action")
+        replacement.registerAction("inspect-replacement") { replacement.log("replacement.action") }
+        RuntimeStreamClient(
+            RuntimeStreamConfig(server.localPort, SESSION_SECRET), process, APP_ID, PID, replacement,
+            fixtures, dispatcher::execute,
+        ).use { client ->
+            dispatcher.submit {
+                replacement.log("replacement.ready")
+                replacement.setPublishListener(client::publish)
+                client.start()
+            }.get(5, TimeUnit.SECONDS)
+            Peer(server.accept(), fixtures).use { peer ->
+                val hello = peer.read()
+                check(field(hello, "processInstance") == process.instance)
+                peer.challenge(hello)
+                val initial = peer.assertState(sequence = 11, counter = 0)
+                check(initial.contains("\"sequence\":5,\"event\":\"replacement.ready\""))
+                check(!initial.contains("traceId"))
+                val actionId = "3".repeat(32)
+                peer.request(actionId, "perform", mapOf("name" to "inspect-replacement"))
+                val frames = List(3) { peer.readSkippingHeartbeats() }
+                val reply = frames.single { it.contains("\"type\":\"reply\"") }
+                check(reply.contains("\"sequence\":6,\"event\":\"replacement.action\""))
+                check(reply.contains("\"traceId\":\"$actionId\""))
             }
         }
     }

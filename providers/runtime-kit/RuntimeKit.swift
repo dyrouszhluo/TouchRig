@@ -40,9 +40,53 @@ public enum RuntimeNetworkResult {
     case denied
 }
 
+public enum RuntimeNetworkCompletion {
+    case httpStatus(Int)
+    case transportFailure
+    case cancelled
+
+    fileprivate var statusClass: String {
+        if case .httpStatus(let status) = self, (100...599).contains(status) {
+            return "\(status / 100)xx"
+        }
+        return "none"
+    }
+
+    fileprivate var isCancelled: Bool {
+        if case .cancelled = self { return true }
+        return false
+    }
+}
+
+public enum RuntimeStorageObservation {
+    case saveSucceeded
+    case saveFailed
+    case readback(matched: Bool)
+}
+
 /// App code registers safe observations and test actions, then starts the bridge on the main thread.
 @MainActor
 public final class RuntimeKit {
+    public struct TraceContext: Sendable {
+        fileprivate let owner: UUID
+        fileprivate let id: String
+    }
+
+    @MainActor
+    public final class NetworkObservation {
+        fileprivate let owner: UUID
+        fileprivate let endpoint: String
+        fileprivate let trace: TraceContext?
+        fileprivate let start = DispatchTime.now().uptimeNanoseconds
+        fileprivate var finished = false
+
+        fileprivate init(owner: UUID, endpoint: String, trace: TraceContext?) {
+            self.owner = owner
+            self.endpoint = endpoint
+            self.trace = trace
+        }
+    }
+
     private enum Outcome: String {
         case success, http500 = "http-500", timeout
     }
@@ -76,6 +120,8 @@ public final class RuntimeKit {
     private var streamSequence: UInt64 = 0
     private var mainTick: UInt64 = 0
     private var mutationIDs = Set<String>()
+    private let traceOwner = UUID()
+    private var activeTraceID: String?
 
     public init() {}
 
@@ -115,10 +161,70 @@ public final class RuntimeKit {
                 projected[name] = rule.project(value) ?? "[REDACTED]"
             }
         }
+        appendLog(event, level: level, fields: projected)
+    }
+
+    /// Capture an action's trace before scheduling work. This context belongs to this kit.
+    public func captureTrace() -> TraceContext? {
+        activeTraceID.map { TraceContext(owner: traceOwner, id: $0) }
+    }
+
+    /// Apply a captured trace for the synchronous body of a callback on the main actor.
+    public func withTrace<T>(_ trace: TraceContext?, perform: () throws -> T) rethrows -> T {
+        try withTraceID(trace.flatMap { $0.owner == traceOwner ? $0.id : nil }, perform: perform)
+    }
+
+    /// Begin observing a registered endpoint. Call before starting app-owned work.
+    public func beginNetwork(_ endpoint: String) -> NetworkObservation? {
+        guard endpoints[endpoint] != nil else { return nil }
+        let observation = NetworkObservation(owner: traceOwner, endpoint: endpoint, trace: captureTrace())
+        appendLog("network.request.started", level: .info, fields: ["endpoint": endpoint])
+        return observation
+    }
+
+    /// Finish an observation once, including after an asynchronous request returns to the main actor.
+    public func finishNetwork(
+        _ observation: NetworkObservation?, completion: RuntimeNetworkCompletion, retries: Int = 0, mockMatched: Bool
+    ) {
+        guard let observation, observation.owner == traceOwner, !observation.finished else { return }
+        observation.finished = true
+        let elapsed = (DispatchTime.now().uptimeNanoseconds - observation.start) / 1_000_000
+        withTrace(observation.trace) {
+            appendLog("network.request.completed", level: .info, fields: [
+                "endpoint": observation.endpoint, "statusClass": completion.statusClass,
+                "latencyMs": Int(min(elapsed, 3_600_000)), "retries": min(max(retries, 0), 100),
+                "cancelled": completion.isCancelled, "mockMatched": mockMatched
+            ])
+        }
+    }
+
+    /// Report an app-confirmed write outcome or a comparison after reading registered storage.
+    public func recordStorage(_ key: String, _ observation: RuntimeStorageObservation) {
+        guard storage[key] != nil else { return }
+        switch observation {
+        case .saveSucceeded:
+            appendLog("storage.save.succeeded", level: .info, fields: ["storageKey": key])
+        case .saveFailed:
+            appendLog("storage.save.failed", level: .warning, fields: ["storageKey": key])
+        case .readback(let matched):
+            appendLog("storage.readback", level: .info, fields: ["storageKey": key, "matched": matched])
+        }
+    }
+
+    private func appendLog(_ event: String, level: RuntimeLogLevel, fields: [String: Any]) {
         sequence += 1
-        logs.append(["sequence": sequence, "level": level.rawValue, "event": event, "fields": projected])
+        var row: [String: Any] = ["sequence": sequence, "level": level.rawValue, "event": event, "fields": fields]
+        if let activeTraceID { row["traceId"] = activeTraceID }
+        logs.append(row)
         if logs.count > 100 { logs.removeFirst() }
         publish()
+    }
+
+    private func withTraceID<T>(_ id: String?, perform: () throws -> T) rethrows -> T {
+        let previous = activeTraceID
+        activeTraceID = id
+        defer { activeTraceID = previous }
+        return try perform()
     }
 
     public func registerEndpoint(_ name: String, successBody: Data, failureBody: Data = Data()) {
@@ -221,7 +327,7 @@ public final class RuntimeKit {
         return mainTick
     }
 
-    func handleStreamRequest(_ bytes: Data) -> Data? {
+    func handleAuthenticatedStreamRequest(_ bytes: Data) -> Data? {
         guard let object = RuntimeWire.object(bytes), let id = RuntimeWire.lowerHex(object["id"], length: 32) else {
             return nil
         }
@@ -238,7 +344,7 @@ public final class RuntimeKit {
                 }
                 mutationIDs.insert(id)
             }
-            result = handle(action: action, params: params)
+            result = handle(action: action, params: params, actionTraceID: id)
         } else {
             return RuntimeWire.errorReply(id, code: "INVALID_REQUEST")
         }
@@ -258,23 +364,27 @@ public final class RuntimeKit {
     }
 
     func handle(action: String, params: [String: Any]) -> [String: Any] {
+        handle(action: action, params: params, actionTraceID: nil)
+    }
+
+    private func handle(action: String, params: [String: Any], actionTraceID: String?) -> [String: Any] {
         do {
             switch action {
             case "inspect":
                 guard params.isEmpty else { throw Failure.invalidArguments }
             case "perform":
-                try perform(params)
+                try perform(params, traceID: actionTraceID)
             case "mock":
                 try configureMock(params)
             case "reset":
                 guard params.isEmpty else { throw Failure.invalidArguments }
-                reset?()
+                withTraceID(actionTraceID) { reset?() }
                 for key in Array(endpoints.keys) {
                     endpoints[key]?.outcome = nil
                     endpoints[key]?.hits = 0
                     endpoints[key]?.misses = 0
                 }
-                sequence = 0
+                // Stream readers deduplicate log sequences for the lifetime of this process.
                 logs.removeAll()
             default:
                 throw Failure(code: "UNKNOWN_ACTION", message: "The runtime operation is not registered.")
@@ -289,7 +399,7 @@ public final class RuntimeKit {
         }
     }
 
-    private func perform(_ params: [String: Any]) throws {
+    private func perform(_ params: [String: Any], traceID: String?) throws {
         guard Set(params.keys).isSubset(of: ["name", "args"]), let name = params["name"] as? String else {
             throw Failure.invalidArguments
         }
@@ -307,7 +417,7 @@ public final class RuntimeKit {
               arguments.allSatisfy({ action.arguments[$0.key]?.contains($0.value) == true }) else {
             throw Failure.invalidArguments
         }
-        try action.perform(arguments)
+        try withTraceID(traceID) { try action.perform(arguments) }
     }
 
     private func configureMock(_ params: [String: Any]) throws {

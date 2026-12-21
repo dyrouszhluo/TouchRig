@@ -62,6 +62,10 @@ TOOLS = [
 
 
 _SESSION_DESCRIPTIONS = {
+    "timeline": "Read list, explain with actionId, or incident. Works after a session exits. Check missing and gap.",
+    "debug": ("Debug only this session's launched app. Use status, attach, breakpoints, pause, stack, scopes, "
+              "variables, next, stepIn/Out, continue, detach. Supply requestId for writes only. "
+              "Inspect the current stopId for each stop. No raw interpreter commands."),
     "stream": stream_query.DESCRIPTION,
     "runtime": "Inspect registered RuntimeKit observations or perform a test action, mock or reset.",
     "gatt": "Operate the app's virtual BLE GATT peripheral. Does not use the Bluetooth radio.",
@@ -109,7 +113,16 @@ def _session_tool(action, description):
     defaults = {"start": START_DEFAULTS, "source": MEDIA_DEFAULTS, "events": {"after": 0}}.get(action, {})
     properties = {}
     for key in sorted(required | OPTIONAL.get(action, set())):
-        if action == "stream" and key == "operation":
+        if action == "timeline" and key != "sessionId":
+            from .trace_tools import FIELDS
+            field = dict(FIELDS[key])
+        elif key == "breakpoints":
+            from .debug_session import BREAKPOINTS
+            field = BREAKPOINTS
+        elif action == "debug" and key in ("operation", "params"):
+            from .debug_session import OPERATIONS as DEBUG_OPS, PARAMS
+            field = {"type": "string", "enum": list(DEBUG_OPS)} if key == "operation" else PARAMS
+        elif action == "stream" and key == "operation":
             field = {"type": "string", "enum": list(stream_query.READS)}
         elif action == "stream" and key in stream_query.FIELDS:
             field = dict(stream_query.FIELDS[key])

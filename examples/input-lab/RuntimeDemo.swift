@@ -99,12 +99,18 @@ final class RuntimeDemo: UIView {
 
     private func fetchProfile() throws {
         guard login == .signedIn else { throw DemoError.loginRequired }
+        let observation = runtime.beginNetwork("profile")
         switch runtime.response(for: "profile") {
-        case .response(200, let body):
-            profileResult = (try? JSONDecoder().decode(Profile.self, from: body)) == nil ? .http500 : .success
-        case .response: profileResult = .http500
-        case .timeout: profileResult = .timeout
-        case .denied: profileResult = .mockMiss
+        case .response(let status, let body):
+            runtime.finishNetwork(observation, completion: .httpStatus(status), mockMatched: true)
+            profileResult = status == 200 && (try? JSONDecoder().decode(Profile.self, from: body)) != nil
+                ? .success : .http500
+        case .timeout:
+            runtime.finishNetwork(observation, completion: .transportFailure, mockMatched: true)
+            profileResult = .timeout
+        case .denied:
+            runtime.finishNetwork(observation, completion: .transportFailure, mockMatched: false)
+            profileResult = .mockMiss
         }
         runtime.log("profile.fetched", level: profileResult == .success ? .info : .warning,
                     fields: ["result": .symbol(profileResult.rawValue)])

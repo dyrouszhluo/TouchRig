@@ -191,7 +191,18 @@ def handle(name, args, project, home):
         elif name in ("tap", "wait", "assert"):
             resource_id = _match(args.get("resourceId"), RESOURCE_ID, "resource ID")
             if name == "tap":
-                result = _tap(serial, resource_id)
+                from .trace_tools import target_trace
+                target = home, serial, resource_id.split(":")[0], args.get("leaseId")
+                trace = target_trace(*target, "trace_begin", action="tap", resourceId=resource_id)
+                try:
+                    result = _tap(serial, resource_id)
+                except Fault as error:
+                    if "actionId" in trace:
+                        target_trace(*target, "trace_finish", actionId=trace["actionId"], ok=False, code=error.code)
+                    raise
+                if "actionId" in trace:
+                    target_trace(*target, "trace_finish", actionId=trace["actionId"], ok=True)
+                result.update({k: trace[k] for k in ("actionId", "traceUnavailable") if k in trace})
             else:
                 result = _condition(serial, resource_id, args, wait=name == "wait")
         else:

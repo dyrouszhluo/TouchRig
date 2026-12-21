@@ -4,6 +4,7 @@ import dev.apploop.runtime.RuntimeField
 import dev.apploop.runtime.RuntimeKit
 import dev.apploop.runtime.RuntimeLogLevel
 import dev.apploop.runtime.RuntimeLoginStatus
+import dev.apploop.runtime.RuntimeNetworkCompletion
 import dev.apploop.runtime.RuntimeNetworkResult
 import dev.apploop.runtime.RuntimeValue
 
@@ -63,9 +64,16 @@ internal fun createLabRuntime(model: AppModel): RuntimeKit {
     )
 
     model.profileFetcher = {
-        when (val res = kit.response("profile")) {
+        val observation = kit.beginNetwork("profile")
+        val response = kit.response("profile")
+        val completion = when (response) {
+            is RuntimeNetworkResult.Response -> RuntimeNetworkCompletion.HttpStatus(response.status)
+            else -> RuntimeNetworkCompletion.TransportFailure
+        }
+        kit.finishNetwork(observation, completion, mockMatched = response !is RuntimeNetworkResult.Denied)
+        when (response) {
             is RuntimeNetworkResult.Response -> {
-                if (res.status in 200..299) AppModel.PROFILE_SUCCESS else AppModel.PROFILE_HTTP_500
+                if (response.status in 200..299) AppModel.PROFILE_SUCCESS else AppModel.PROFILE_HTTP_500
             }
             is RuntimeNetworkResult.Timeout -> AppModel.PROFILE_TIMEOUT
             is RuntimeNetworkResult.Denied -> AppModel.PROFILE_MOCK_MISS

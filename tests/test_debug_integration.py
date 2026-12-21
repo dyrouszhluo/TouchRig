@@ -1,0 +1,166 @@
+"""Regression checks at the simulator/DAP, stream, and timeline boundaries."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from apploop import debug_session, session_worker, sessions, timeline, trace_tools
+from apploop.runtime_stream import RuntimeStream
+from apploop.session_protocol import SessionError, private_directory, validate
+from test_runtime_stream import APP, PID, PROCESS, AppClient, snapshot, until
+
+
+SID = "e" * 32
+
+
+class DebugIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.project = Path(temp.name)
+        env = patch.dict(os.environ, APPLOOP_HOME=str(self.project / "cache"))
+        env.start()
+        self.addCleanup(env.stop)
+        self.store = sessions.Store(self.project)
+        self.folder = private_directory(self.store.root / SID, create=True)
+        sessions.save(self.folder, {"session": {"id": SID, "state": "running", "stage": "running",
+            "expiresAt": time.time() + 120, "media": {}}, "params": {"demo": False}})
+        self.history = timeline.Timeline(self.folder)
+        self.addCleanup(self.history.close)
+
+    def test_paused_waiter_interrupted_rpc_and_late_reply(self):
+        with patch("apploop.runtime_stream._IDLE_TIMEOUT", 0.12), RuntimeStream(
+                "ios", APP, on_state=self.history.observe) as channel, ThreadPoolExecutor(2) as pool:
+            channel.bind_pid(PID)
+            client = AppClient(channel)
+            self.addCleanup(client.close)
+            client.authenticate()
+            until(lambda: channel.connected)
+            worker = SimpleNamespace(stream=channel, timeline=self.history)
+            debugger = debug_session.SessionDebugger(worker)
+            trace = self.history.begin("runtime", {"operation": "reset"})
+            answer = pool.submit(channel.request, "one", "reset", {}, trace_id=trace)
+            waiting = pool.submit(channel.wait, "storage.daily", 1, 1, PROCESS, 5000)
+            packet = client.receive()
+            self.assertEqual(packet["id"], trace)
+            debugger._event({"state": "stopped", "stopId": SID, "reason": "breakpoint"})
+            self.assertFalse(waiting.result(1)["matched"])
+            with self.assertRaises(SessionError) as error:
+                answer.result(1)
+            self.assertEqual(error.exception.code, "DEBUGGER_STOPPED")
+            self.assertEqual(channel.snapshot()["state"], "paused")
+            time.sleep(.28)  # longer than the test transport's entire idle budget
+            self.assertTrue(channel.connected)
+            debugger._event({"state": "running"})
+            self.assertEqual(channel.status().get("staleReason"), "resuming")
+            client.reply(packet, ok=True, snapshot=snapshot())
+            client.heartbeat(2)
+            client.state(2, storage={"daily": 1})
+            until(lambda: channel.status()["seq"] == 2)
+            self.assertEqual(channel.status()["freshness"], "fresh")
+            with self.assertRaises(SessionError) as replay:
+                channel.request("one", "reset", {})
+            self.assertEqual(replay.exception.code, "SDK_DUPLICATE_REQUEST")
+            self.assertEqual(self.history.query("incident")["incident"], None)
+
+    def test_receipt_and_replay_of_interrupted_ui(self):
+        worker = session_worker.Worker(self.store, SID)
+        worker.timeline = self.history
+        worker.debugger._event({"state": "stopped", "reason": "breakpoint"})
+        args = {"sessionId": SID, "requestId": "run", "target": "lesson"}
+        reply = worker.handle("tap", args)
+        self.assertEqual(reply["error"]["code"], "DEBUGGER_STOPPED")
+        worker.debugger._event({"state": "running"})
+        self.assertEqual(worker.handle("tap", args), reply)
+        self.assertEqual(self.history.query("explain", {"actionId":reply["actionId"]})
+                         ["action"]["result"]["code"], "DEBUGGER_STOPPED")
+        self.assertIsNone(self.history.query("incident")["incident"])
+
+    def test_opaque_rpc_ids_and_new_action_end_inference(self):
+        self.history.observe(1, PROCESS, snapshot())
+        one = self.history.begin("tap", {"target": "lesson"})
+        self.history.finish(one, ok=True)
+        two = self.history.begin("runtime", {"operation": "perform"})
+        logs = [{"sequence": 1, "event": "network.request.completed", "level": "info", "traceId": two,
+                 "fields": {"endpoint": "lessons", "latencyMs": 59, "mockMatched": True,
+                            "token": "private", "statusClass": "2xx", "traceId": "trace-" + one}}]
+        self.history.observe(2, PROCESS, snapshot(logs=logs))
+        self.history.finish(two, ok=True)
+        self.assertFalse(self.history.query("explain", {"actionId": one})["evidence"])
+        evidence = self.history.query("explain", {"actionId": two})["evidence"]
+        self.assertEqual(evidence[0]["association"], "explicit")
+        self.assertEqual(evidence[0]["event"]["statusClass"], "2xx")
+        self.assertNotIn("private", json.dumps(evidence))
+
+    def test_crash_survives_long_inspection_and_offline_query(self):
+        with patch.object(timeline, "_now", return_value=1000) as now:
+            marker = self.history.begin("tap", {"target":"finish"})
+            self.history.freeze("DEBUGGER_STOPPED")
+            now.return_value = 110000
+            self.history.event("debugger.detached", {})
+            self.history.freeze("APP_EXITED")
+            self.history.freeze("APP_CRASHED")
+        self.history.close()
+        record = self.store.load(SID)[1]
+        sessions.finish(self.folder, record, "complete")
+        reply = sessions.call(self.project, "timeline", {"sessionId": SID, "operation": "incident"})
+        self.assertEqual(reply["incident"]["reason"], "APP_CRASHED")
+        self.assertEqual(reply["incident"]["events"][0]["actionId"], marker)
+        self.assertEqual(reply["incident"]["ts"], 1000)
+        self.assertEqual(reply["incident"]["confirmedAt"], 110000)
+
+    def test_android_legacy_parent_and_private_boundary(self):
+        from apploop.android_stream import _directory
+        home = self.store.root.parent
+        target = _directory(home, "emulator-5554", APP, SID)
+        target.parent.mkdir(parents=True, mode=0o700)
+        target.parent.parent.chmod(0o755)
+        with timeline.Timeline(target) as history:
+            history.begin("tap", {})
+        args = dict(operation="list", serial="emulator-5554", package=APP, leaseId=SID)
+        self.assertTrue(trace_tools.handle("android_timeline", args, self.project, home)["events"])
+        target.chmod(0o755)
+        with self.assertRaises(SessionError):
+            trace_tools.handle("android_timeline", args, self.project, home)
+
+    def test_invalid_external_pid_native_and_stop_operations(self):
+        for operation, params in [("attach", {"pid": PID}), ("attach", {"waitForDebugger": True}),
+                                  ("evaluate", {"expression": "test"}), ("stack", {"stopId": False}),
+                                  ("breakpoints", {"breakpoints":[{"path":"../x","line":2}]})]:
+            with self.subTest(operation=operation, params=params), self.assertRaises(SessionError):
+                validate("debug", dict(operation=operation, sessionId=SID, params=params, requestId="r"))
+        for operation in ("attach", "continue", "pause"):
+            with self.assertRaises(SessionError):
+                validate("debug", dict(operation=operation, sessionId=SID))
+        with self.assertRaises(SessionError):
+            validate("start", dict(requestId="bad", stopOnEntry=True))
+        with patch("sys.stdin.isatty", return_value=False), patch("apploop.sessions._contact") as contact:
+            result = sessions.local_lldb(self.project, SID, True)
+            self.assertEqual(result["error"]["code"], "LOCAL_CONSENT_REQUIRED")
+            contact.assert_not_called()
+
+    def test_target_must_be_process_from_owned_simulator(self):
+        import plistlib
+        app = self.folder / "work" / "derived" / "Lab.app"
+        app.mkdir(parents=True)
+        (app / "Lab").write_bytes(b"simulator-debug")
+        (app / "Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable="Lab",CFBundleIdentifier=APP)))
+        device = Mock(udid="own-device")
+        owner = SimpleNamespace(work=self.folder / "work", device=device,
+                             launch=SimpleNamespace(pid=47899, bundle=APP, app=app, udid=device.udid))
+        expected = self.project / device.udid / "data/Containers/Bundle/Application/uuid/Lab.app/Lab"
+        expected.parent.mkdir(parents=True)
+        expected.write_bytes(b"simulator-debug")
+        with patch.object(debug_session, "_process_binary", return_value=expected):
+            self.assertEqual(debug_session.verify_target(owner), expected)
+            expected.write_bytes(b"different")
+            with self.assertRaises(SessionError):
+                debug_session.verify_target(owner)
+        with patch.object(debug_session, "_process_binary", return_value=app / "Lab"):
+            with self.assertRaises(SessionError):
+                debug_session.verify_target(owner)

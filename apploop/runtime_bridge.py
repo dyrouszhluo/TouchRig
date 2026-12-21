@@ -81,11 +81,15 @@ def request(worker, channel, args):
     deadline = time.monotonic() + 5
     while True:
         worker.check_app()
+        if getattr(worker, "debugger", None):
+            worker.debugger.require_running()
         stream = getattr(worker, "stream", None) if channel == "runtime" else None
         if stream is not None and stream.status()["state"] != "waiting":
             # Use the existing request reservation. Never fall through to the
             # legacy mailbox after a send, a disconnect or an ambiguous timeout.
-            snapshot = stream.request(args["requestId"], args["operation"], args["params"])
+            trace = getattr(worker, "action_id", None)
+            options = {"trace_id": trace} if isinstance(trace, str) else {}
+            snapshot = stream.request(args["requestId"], args["operation"], args["params"], **options)
             return {"layer": "runtime-kit", "operation": args["operation"],
                     "transport": "stream", "snapshot": snapshot}
         try:
@@ -112,6 +116,8 @@ def _exchange(fd, worker, channel, args, deadline):
         os.replace(pending, "request.json", src_dir_fd=fd, dst_dir_fd=fd)
         while time.monotonic() < deadline:
             worker.check_app()
+            if getattr(worker, "debugger", None):
+                worker.debugger.require_running()
             data = _read(fd, "response.json")
             if data and data.get("id") == identity:
                 if data.get("ok") is not True:

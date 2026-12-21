@@ -142,6 +142,20 @@ class RuntimeStreamTests(unittest.TestCase):
         with self.assertRaises(SessionError):
             stream.bind_pid(PID + 1)
 
+    def test_log_projection_retains_only_well_formed_trace_ids(self):
+        valid = "abcdef0123456789" * 2
+        rows = [{"sequence": 0, "level": "info", "event": "legacy", "fields": {}}]
+        for value in (valid, valid.upper(), "trace-" + valid, valid + "\n", {"id": valid}, True, None):
+            rows.append({"sequence": len(rows), "level": "info", "event": "network.request.completed",
+                         "fields": {"endpoint": "profile", "latencyMs": 12, "url": "https://fixture.invalid/private"},
+                         "traceId": value})
+        stream = self.stream()
+        self.connect(stream, first_snapshot=snapshot(logs=rows))
+        logs = stream.snapshot()["snapshot"]["logs"]
+        self.assertEqual([row.get("traceId") for row in logs], [None, valid, None, None, None, None, None, None])
+        self.assertEqual(logs[1]["fields"], {"endpoint": "profile", "latencyMs": 12})
+        self.assertTrue(all("traceId" not in row for row in logs if row["sequence"] != 1))
+
     def test_contiguous_sequence_on_reconnect_still_requires_resync(self):
         stream = self.stream()
         self.connect(stream).close()

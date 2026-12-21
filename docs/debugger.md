@@ -1,0 +1,79 @@
+# Debug a session with LLDB
+
+The session worker binds the debugger to its current Debug process using the
+launch PID, expected executable and process start time. The debugger uses
+[Xcode's lldb-dap](https://lldb.llvm.org/use/lldbdap.html) over stdio on the Mac.
+The worker owns app launch and cleanup. For an iOS simulator launch with
+`simctl --wait-for-debugger`, pass `waitForDebugger: true` with the normal
+`attach` operation after the worker obtains the PID. LLDB attaches to that PID
+and installs the initial breakpoints before resuming. Use `stopOnEntry: true`
+to inspect the initial stop.
+
+## CLI and MCP
+
+```sh
+bin/apploop --json session start --path MyApp.xcodeproj --scheme MyApp \
+  --debug --breakpoints '[{"path":"MyApp/Home.swift","line":42}]'
+bin/apploop --json session debug "$SID" status
+bin/apploop --json session debug "$SID" stack --params "{\"stopId\":\"$STOP\"}"
+bin/apploop --json session debug "$SID" continue --params "{\"stopId\":\"$STOP\"}"
+bin/apploop --json session debug "$SID" detach
+```
+
+Use `--stop-on-entry` with `--debug` to inspect initial execution. To debug an
+already running session, call `session debug "$SID" attach`. The worker alone
+sets `waitForDebugger`. The MCP tool `apploop_session_debug` requires a unique
+`requestId` on each mutation. Omit it for reads. The CLI supplies one for writes.
+Read the last snapshot via `session stream "$SID" snapshot`. A debugger stop
+suspends liveness deadlines. Session expiry and evidence age still advance.
+Check `debugger.firstStackMs` for the time to a bounded stack summary after
+LLDB reported a stop. Initial attach and symbol loading are timed separately.
+
+## Operations
+
+| Operation | Parameters | Result alongside debugger status |
+| --- | --- | --- |
+| `attach` | Optional `breakpoints`, `stopOnEntry` | Configured breakpoints |
+| `breakpoints` | Omit `breakpoints` to query. Supply a list to replace all entries, or an empty list to clear them | Breakpoints with verification state |
+| `pause` | None | The resulting stop, if the process is still alive |
+| `continue`, `stepIn`, `stepOut`, `next` | `stopId` and optional `threadId` | Current state |
+| `threads` | `stopId` | Thread IDs |
+| `stack` | `stopId`, optional `threadId`, `startFrame` and `levels` | Frames and available project-relative source locations |
+| `scopes` | `stopId` and a `frameId` returned by `stack` | Local and argument scopes |
+| `variables` | `stopId`, a `variablesReference` returned by `scopes`, and optional `start` and `count` | Local variable names, types and scalar values |
+| `detach`, `status` | None | Current state |
+
+A breakpoint uses either `{"path":"Sources/Score.swift","line":42}` or
+`{"symbol":"Score.recordLesson()"}`. Source paths must resolve to files in the
+bound project. Paths in results are project-relative. Line numbers start at
+one. A project can configure up to 32 breakpoints.
+
+A stop event issues a new opaque `stopId`. The same stop ID must accompany
+thread, stack, scope, variable and resume requests. Resuming invalidates the
+stop and all of its frame and variable references. Use the next stop event
+before inspecting again. An exception stop has state `stopped`. The `exited` state records process termination. Detach requests that LLDB release
+and resume the target.
+
+The remotely callable operations expose direct locals and arguments. They
+show booleans, bounded decimal integers and finite decimal floating-point
+values for recognized scalar types. Strings, pointers, aggregates and
+privacy-related variable names produce `<redacted>`. Debug adapter output,
+native command output, expressions and register/global scopes are outside this
+interface. The worker's separate, authorized local native-command entry point
+can inspect a stopped target with `thread info`, `thread backtrace`,
+`image list` or `process status`.
+
+## Local verification
+
+Run the module tests and the native check from the repository root with
+Python 3.9 or newer on a Mac with Xcode.
+
+```sh
+python3 -m unittest discover -s tests -p test_debugger.py
+python3 -m integration.debugger.check_native
+```
+
+The native check compiles and ad hoc signs a temporary Debug fixture, controls
+its own child process and exercises source and symbol breakpoints, native
+stepping, redacted locals, startup resume, pause, detach and an abort followed
+by process exit.

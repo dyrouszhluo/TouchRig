@@ -8,6 +8,22 @@
 
 图中左侧是开启自动刷新的 Android 35 模拟器，右侧是 iPad 模拟器的实时 App 窗口。笔迹由合成输入写入 PencilKit。两台设备均运行随包样例。[双端画布验收脚本](integration/studio/mobile.md)
 
+## 3.1.0-rc.1 · 从一次操作查到失败位置
+
+```mermaid
+flowchart LR
+    A[点一次操作] --> B[回看数据和网络变化]
+    B --> C{应用有响应吗}
+    C -->|调试暂停| D[查看线程、栈与变量]
+    C -->|进程退出| E[核对崩溃记录]
+    C -->|主线程无响应| F[检查阻塞位置]
+    D --> G[在新进程重跑原断言]
+    E --> G
+    F --> G
+```
+
+[时间线](docs/timeline.md) 将操作与 [SDK 记录](docs/runtime-traces.md) 放在一起，区分明确关联和时间推测。用 [iOS 模拟器 LLDB](docs/debugger.md) 检查断点、单步和异常，或在 [Android 诊断](docs/android-diagnostics.md) 中检查 Java 异常、原生信号和 ANR。版本分支为 `release/3.1`。
+
 ## 3.0.0-rc.1 · 让 Agent 看见 App 的状态变化
 
 在 `release/3.0` 中，iOS 模拟器和 Android 调试包可以主动推送登录态、页面、业务计数、日志和 Mock 命中。画布区分设备在线、应用已连接和数据过期。旧版 Debug SDK 可继续手动读取。

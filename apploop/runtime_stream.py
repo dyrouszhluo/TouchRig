@@ -182,7 +182,7 @@ def _value_at(snapshot, path):
 class RuntimeStream:
     """Own the listener, authenticated app connection and memory-only history for one target lease."""
 
-    def __init__(self, platform: str, app_id: str):
+    def __init__(self, platform: str, app_id: str, *, on_state=None):
         if type(platform) is not str or platform not in ("ios", "android"):
             raise invalid("platform")
         if not _matches(_APP_ID, app_id):
@@ -208,6 +208,20 @@ class RuntimeStream:
         self._history_floor = 0
         self._pending = None
         self._mutations = set()
+        self._on_state = on_state
+        self._paused = False
+        self._resumed_at = 0
+        self._interrupted = deque(maxlen=16)
+
+    def set_paused(self, paused):
+        """Debugger stops suspend liveness checks, never the actual age of evidence."""
+        with self._changed:
+            if self._paused and not paused:
+                self._resumed_at = monotonic()
+            self._paused = paused
+            if paused and self._pending is not None and self._pending.reply is None:
+                self._interrupted.append(self._pending.identity)
+            self._changed.notify_all()
 
     def __enter__(self):
         with self._changed:
@@ -322,7 +336,14 @@ class RuntimeStream:
             frames = _Frames(peer.conn)
             self._authenticate(peer, frames)
             while True:
-                packet = frames.read(monotonic() + _IDLE_TIMEOUT)
+                try:
+                    packet = frames.read(monotonic() + _IDLE_TIMEOUT)
+                except TimeoutError:
+                    with self._changed:
+                        if (self._peer is peer and not self._closed and
+                                (self._paused or monotonic() - self._resumed_at < _IDLE_TIMEOUT)):
+                            continue
+                    raise
                 self._receive(peer, packet)
         except (OSError, EOFError, ValueError, RecursionError, SessionError):
             pass
@@ -363,6 +384,9 @@ class RuntimeStream:
         else:
             raise ValueError
         with self._changed:
+            if packet["id"] in self._interrupted and self._peer is peer:
+                # An operation already reported as interrupted must never be replayed.
+                return
             pending = self._pending
             if (self._peer is not peer or pending is None or pending.peer is not peer
                     or pending.identity != packet["id"] or pending.reply is not None):
@@ -377,7 +401,8 @@ class RuntimeStream:
             # A reconnect always starts with the current state. Publishers
             # may have changed state while offline without assigning a seq.
             # Treat the interval as unobserved even for consecutive numbers.
-            if seq != self._seq + 1 or (self._seq > 0 and not peer.ready):
+            gap = seq != self._seq + 1 or (self._seq > 0 and not peer.ready)
+            if gap:
                 self._history.clear()
                 self._history_size = 0
                 self._history_floor = seq
@@ -401,6 +426,8 @@ class RuntimeStream:
                 self._history_floor = max(self._history_floor, removed.event["seq"])
             self._seq, self._snapshot, self._snapshot_at = seq, snapshot, monotonic()
             peer.ready = True
+            if self._on_state is not None:
+                self._on_state(seq, self._instance, snapshot, gap=gap)
             self._changed.notify_all()
 
     @property
@@ -413,14 +440,21 @@ class RuntimeStream:
         peer = self._peer
         connected = peer is not None and peer.ready
         age = None if self._snapshot_at is None else int((now - self._snapshot_at) * 1000)
-        if connected:
-            fresh = now - min(peer.heartbeat, peer.advanced) <= _FRESH_FOR
+        if self._paused and not self._closed:
+            state, freshness = "paused", "unknown" if age is None else "stale"
+        elif connected:
+            fresh = (now - min(peer.heartbeat, peer.advanced) <= _FRESH_FOR
+                     and peer.advanced >= self._resumed_at)
             state, freshness = ("connected", "fresh") if fresh else ("stale", "stale")
         elif self._instance is not None or self._closed:
             state, freshness = "disconnected", "unknown" if age is None else "stale"
         else:
             state, freshness = "waiting", "unknown" if age is None else "stale"
-        return {"state": state, "processInstance": self._instance, "seq": self._seq, "ageMs": age,
+        details = {}
+        if state == "stale":
+            details["staleReason"] = ("resuming" if peer.advanced < self._resumed_at else
+                                      "heartbeat" if now - peer.heartbeat > _FRESH_FOR else "mainThread")
+        return {**details, "state": state, "processInstance": self._instance, "seq": self._seq, "ageMs": age,
                 "freshness": freshness, "connected": connected, "gap": self._history_floor > 0}
 
     def status(self):
@@ -452,7 +486,7 @@ class RuntimeStream:
         with self._changed:
             was_connected = self.connected
             self._changed.wait_for(
-                lambda: self._closed or self._seq != after or self._gap(after, process_instance)
+                lambda: self._closed or self._paused or self._seq != after or self._gap(after, process_instance)
                 or self.connected != was_connected, timeout_ms / 1000)
             status = self._status()
             if self._gap(after, process_instance):
@@ -497,12 +531,12 @@ class RuntimeStream:
                             return {**status, "gap": False, "matched": True,
                                     "matchSeq": seq, "nextCursor": cursor}
                 remaining = deadline - monotonic()
-                if gap or self._closed or remaining <= 0:
+                if gap or self._closed or self._paused or remaining <= 0:
                     return {**status, "gap": gap, "matched": False, "matchSeq": None,
                             "nextCursor": self._seq if gap else cursor}
                 self._changed.wait(remaining)
 
-    def request(self, identity: str, action: str, params: dict, timeout: float = 5):
+    def request(self, identity: str, action: str, params: dict, timeout: float = 5, *, trace_id=None):
         """Send one RPC. Any interruption after a write attempt leaves its outcome unknown."""
         if (type(identity) is not str or not identity.strip() or len(identity) > 128
                 or not identity.isprintable()):
@@ -510,7 +544,9 @@ class RuntimeStream:
         if type(timeout) not in (int, float) or not 0 < timeout <= 60:
             raise invalid("timeout")
         params = validate_params("runtime", action, params)
-        wire_id = secrets.token_hex(16)
+        if trace_id is not None and not _matches(SESSION_ID, trace_id):
+            raise invalid("traceId")
+        wire_id = trace_id or secrets.token_hex(16)
         packet = _encode({"type": "request", "id": wire_id, "action": action, "params": params})
         if len(packet) > _MAX_REQUEST:
             raise invalid("params")
@@ -523,6 +559,8 @@ class RuntimeStream:
                 if mutation and identity in self._mutations:
                     raise SessionError("SDK_DUPLICATE_REQUEST", "This Debug SDK mutation ID was already sent.", 3)
                 status = self._status()
+                if self._paused:
+                    raise SessionError("DEBUGGER_STOPPED", "Continue the current debugger stop first.", 3)
                 if not status["connected"]:
                     raise SessionError("SDK_UNAVAILABLE", "The Debug SDK stream is disconnected.", 3)
                 if status["freshness"] != "fresh":
@@ -540,8 +578,12 @@ class RuntimeStream:
                 with peer.writes:
                     peer.conn.sendall(packet + b"\n")
                 with self._changed:
-                    self._changed.wait_for(lambda: pending.reply is not None or self._peer is not peer,
+                    self._changed.wait_for(lambda: pending.reply is not None or self._peer is not peer
+                                           or wire_id in self._interrupted,
                                            max(0, deadline - monotonic()))
+                    if wire_id in self._interrupted:
+                        raise SessionError("DEBUGGER_STOPPED",
+                                           "Paused during a request. Outcome unknown. Inspect state after continuing.", 3)
                     if pending.reply is None:
                         raise _unknown()
             except OSError:
@@ -549,7 +591,7 @@ class RuntimeStream:
             finally:
                 with self._changed:
                     self._pending = None
-                    if pending.reply is None and self._peer is peer:
+                    if pending.reply is None and self._peer is peer and wire_id not in self._interrupted:
                         self._peer = None
                         _shutdown(peer.conn)
                         self._changed.notify_all()

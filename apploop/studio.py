@@ -26,6 +26,8 @@ from .session_protocol import DIGEST, PREVIEW_LIMIT, REQUEST_LIMIT, REQUIRED, SE
 ROOT = Path(__file__).resolve().parents[1]
 _ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/evidence.js": ("evidence.js", "text/javascript; charset=utf-8"),
+    "/evidence.css": ("evidence.css", "text/css; charset=utf-8"),
     "/inventory.js": ("inventory.js", "text/javascript; charset=utf-8"),
     "/virtual-pencil.js": ("virtual-pencil.js", "text/javascript; charset=utf-8"),
     "/virtual-pencil.css": ("virtual-pencil.css", "text/css; charset=utf-8"),
@@ -201,6 +203,14 @@ class _StudioRequest(BaseHTTPRequestHandler):
                 or args["operation"] != "snapshot"
                 or not isinstance(args["leaseId"], str) or not SESSION_ID.fullmatch(args["leaseId"])):
             self._error(403, "STREAM_READ_ONLY", "Studio only reads live snapshots on project leases.", 3)
+            return
+        if action == "android_timeline" and (
+                "allowDevice" in args or not isinstance(args.get("leaseId"), str)
+                or not SESSION_ID.fullmatch(args["leaseId"])):
+            self._error(403, "LEASE_REQUIRED", "Select a Studio emulator lease.", 3)
+            return
+        if action == "debug" and args.get("operation") not in ("status", "threads", "stack"):
+            self._error(403, "DEBUG_READ_ONLY", "Use the CLI or MCP to control the debugger.", 3)
             return
         if lab and not lab.allows(action, args):
             self._error(403, "LAB_TARGET_ONLY", "This demo is limited to its two temporary devices.", 3)

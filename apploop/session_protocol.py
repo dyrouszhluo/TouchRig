@@ -33,21 +33,23 @@ REQUIRED = {
     "source": {"sessionId", "requestId", "camera", "microphone"},
     "pencil": {"sessionId", "requestId", "action"},
     "stream": {"sessionId", "operation"},
+    "debug": {"sessionId", "operation"}, "timeline": {"sessionId", "operation"},
     "runtime": {"sessionId", "requestId", "operation"},
     "gatt": {"sessionId", "requestId", "operation"},
     "gallery": {"sessionId", "requestId", "asset"},
     "tap": {"sessionId", "requestId", "target"}, "snapshot": {"sessionId"},
 }
 OPTIONAL = {
+    "timeline": {"after", "limit", "actionId"}, "debug": {"params", "requestId"},
     "stream": {"after", "limit", "timeoutMs", "processInstance", "where"},
     "snapshot": {"target", "check"},
     "runtime": {"params"}, "gatt": {"params"},
-    "start": set(START_DEFAULTS) | {"name", "path", "scheme"},
+    "start": set(START_DEFAULTS) | {"name", "path", "scheme", "debug", "breakpoints", "stopOnEntry"},
     "source": set(MEDIA_DEFAULTS), "events": {"after"}, "pencil": {"points"},
 }
 INTS = {"ttl": (60, 7200), "duration": (1, 300), "fps": (1, 24), "tone": (80, 2000),
         "seed": (0, 9999), "after": (0, 2**53 - 1)}
-BOOLEANS = {"demo", "allowPreview", "allowDevice"}
+BOOLEANS = {"demo", "allowPreview", "allowDevice", "debug", "stopOnEntry"}
 CHOICES = {"check": tuple(sorted(LAYOUT_CHECKS)), "model": ("iphone", "ipad"), "camera": ("off", "synthetic", "device"),
            "microphone": ("off", "synthetic", "device"),
            "action": ("stroke", "clear", "undo", "status")}
@@ -183,6 +185,15 @@ def validate(action, args):
             continue
         if not valid:
             raise invalid(key)
+    if action == "timeline":
+        from .trace_tools import options
+        options(result)
+    if action == "debug":
+        from .debug_session import validate as check_debug
+        result["params"] = check_debug(result)
+    if action == "start" and ({"debug", "stopOnEntry", "breakpoints"} & args.keys()):
+        from .debug_session import startup
+        startup(result)
     if action == "stream":
         from .stream_query import validate_query
         validate_query(result)

@@ -13,6 +13,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import javax.crypto.Mac
@@ -55,6 +56,7 @@ class RuntimeStreamConfig(val port: Int, private val key: String) {
 class RuntimeStreamProcess {
     internal val instance = randomId()
     internal val sequence = AtomicLong()
+    internal val logSequence = AtomicInteger()
     internal val mainTick = AtomicLong()
     internal val pingPending = AtomicBoolean()
 
@@ -91,7 +93,11 @@ class RuntimeStreamClient(
 
     private val worker = Thread(::reconnect, "AppLoopRuntime-reader").apply { isDaemon = true }
 
-    fun start() = worker.start()
+    /** Bind the kit to the process and start its stream. Call on the RuntimeKit owning thread. */
+    fun start() {
+        runtime.useLogSequence(process.logSequence)
+        worker.start()
+    }
 
     override fun close() {
         val active = lifecycle.withLock {
@@ -306,7 +312,7 @@ class RuntimeStreamClient(
                     if (mutation && !process.recordMutation(id)) {
                         encodeError(id, "INVALID_REQUEST")
                     } else {
-                        val reply = checkNotNull(runtime.handleEnvelope(envelope))
+                        val reply = checkNotNull(runtime.handleAuthenticatedStreamEnvelope(envelope))
                         if (reply["ok"] == true) {
                             encode(reply + ("type" to "reply"))
                         } else {

@@ -16,14 +16,35 @@ runtime.registerAction("stall") { _ in
     Thread.sleep(forTimeInterval: 4)
 }
 runtime.registerAction("fetch") { _ in
-    _ = runtime.response(for: "profile")
+    let observation = runtime.beginNetwork("profile")
+    guard case .response(let status, _) = runtime.response(for: "profile") else {
+        preconditionFailure("Expected a configured mock")
+    }
     runtime.log("profile.fetched")
+    let trace = runtime.captureTrace()
+    DispatchQueue.main.async {
+        precondition(runtime.captureTrace() == nil)
+        runtime.log("callback.unbound")
+        runtime.withTrace(trace) {
+            runtime.recordStorage("count", .saveSucceeded)
+            runtime.recordStorage("count", .saveFailed)
+            runtime.recordStorage("count", .readback(matched: false))
+            runtime.recordStorage("https://fixture.invalid/private", .saveFailed)
+        }
+        runtime.finishNetwork(observation, completion: .httpStatus(status), retries: 111, mockMatched: true)
+        runtime.finishNetwork(observation, completion: .cancelled, mockMatched: false)
+        precondition(runtime.beginNetwork("https://fixture.invalid/private") == nil)
+        runtime.log("callback.done")
+    }
 }
 runtime.registerAction("stop") { _ in
+    runtime.log("callback.done")
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { runtime.stop() }
 }
-runtime.registerEndpoint("profile", successBody: Data("fixture".utf8))
+runtime.registerEndpoint("profile", successBody: Data("private fixture body".utf8))
 runtime.registerLog("profile.fetched")
+runtime.registerLog("callback.unbound")
+runtime.registerLog("callback.done")
 runtime.registerReset { count = 0 }
 
 let enabled = try runtime.startIfEnabled()

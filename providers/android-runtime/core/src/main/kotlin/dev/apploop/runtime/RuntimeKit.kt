@@ -1,5 +1,7 @@
 package dev.apploop.runtime
 
+import java.util.concurrent.atomic.AtomicInteger
+
 /**
  * Typed values accepted by RuntimeKit storage and log projections.
  * Pure Kotlin: no Android framework dependencies.
@@ -46,6 +48,21 @@ sealed class RuntimeNetworkResult {
     object Denied : RuntimeNetworkResult()
 }
 
+sealed class RuntimeNetworkCompletion {
+    data class HttpStatus(val status: Int) : RuntimeNetworkCompletion()
+    object TransportFailure : RuntimeNetworkCompletion()
+    object Cancelled : RuntimeNetworkCompletion()
+
+    internal val statusClass: String
+        get() = if (this is HttpStatus && status in 100..599) "${status / 100}xx" else "none"
+}
+
+sealed class RuntimeStorageObservation {
+    object SaveSucceeded : RuntimeStorageObservation()
+    object SaveFailed : RuntimeStorageObservation()
+    data class Readback(val matched: Boolean) : RuntimeStorageObservation()
+}
+
 /**
  * Pure Kotlin debug-only RuntimeKit core.
  *
@@ -55,6 +72,25 @@ sealed class RuntimeNetworkResult {
 class RuntimeKit(
     private val maxLogs: Int = DEFAULT_MAX_LOGS,
 ) {
+    class TraceContext internal constructor(private val owner: Any, private val id: String) {
+        internal fun idFor(candidate: Any): String? = id.takeIf { owner === candidate }
+    }
+
+    class NetworkObservation internal constructor(
+        private val owner: Any,
+        internal val endpoint: String,
+        internal val trace: TraceContext?,
+    ) {
+        private val startedAt = System.nanoTime()
+        private var finished = false
+
+        internal fun finish(candidate: Any): Long? {
+            if (owner !== candidate || finished) return null
+            finished = true
+            return (System.nanoTime() - startedAt) / 1_000_000
+        }
+    }
+
     companion object {
         const val PROTOCOL_VERSION: Int = 1
         const val DEFAULT_MAX_LOGS: Int = 100
@@ -126,11 +162,13 @@ class RuntimeKit(
     private val storageReaders: MutableMap<String, () -> Any?> = linkedMapOf()
     private val logSchemas: MutableMap<String, Map<String, RuntimeField>> = linkedMapOf()
     private val logs: ArrayDeque<Map<String, Any>> = ArrayDeque()
-    private var sequence: Int = 0
+    private var logSequence = AtomicInteger()
     private val endpoints: MutableMap<String, Endpoint> = linkedMapOf()
     private val actions: MutableMap<String, Action> = linkedMapOf()
     private var resetHandler: (() -> Unit)? = null
     private var publishListener: (() -> Unit)? = null
+    private val traceOwner = Any()
+    private var activeTraceId: String? = null
 
     init {
         require(maxLogs > 0) { "maxLogs must be positive." }
@@ -143,6 +181,21 @@ class RuntimeKit(
     /** Attaches the Debug transport to notifications from this kit. Call on the owning thread. */
     fun setPublishListener(listener: (() -> Unit)?) {
         publishListener = listener
+    }
+
+    internal fun useLogSequence(processSequence: AtomicInteger) {
+        if (logSequence === processSequence) return
+        // Reserve numbers for logs produced before this kit attached to the stream.
+        val offset = processSequence.getAndAdd(logSequence.get())
+        if (offset != 0) {
+            val rebased = logs.map { row ->
+                val sequence = row.getValue("sequence") as Int
+                row + ("sequence" to (sequence + offset))
+            }
+            logs.clear()
+            logs.addAll(rebased)
+        }
+        logSequence = processSequence
     }
 
     /** Captures a new snapshot after app-owned state changes. Call on the owning thread. */
@@ -207,19 +260,84 @@ class RuntimeKit(
             val raw = fields[name] ?: continue
             projected[name] = rule.project(raw) ?: REDACTED_PLACEHOLDER
         }
-        sequence += 1
-        logs.addLast(
-            linkedMapOf(
-                "sequence" to sequence,
-                "event" to event,
-                "level" to level.wireValue,
-                "fields" to projected,
+        appendLog(event, level, projected)
+    }
+
+    /** Capture on the owning thread before scheduling a callback. This context belongs to this kit. */
+    fun captureTrace(): TraceContext? = activeTraceId?.let { TraceContext(traceOwner, it) }
+
+    /** Apply a captured trace for the synchronous body of a callback on the owning thread. */
+    fun <T> withTrace(trace: TraceContext?, block: () -> T): T = withTraceId(trace?.idFor(traceOwner), block)
+
+    /** Begin observing a registered endpoint on the owning thread before starting app-owned work. */
+    fun beginNetwork(endpoint: String): NetworkObservation? {
+        if (endpoint !in endpoints) return null
+        val observation = NetworkObservation(traceOwner, endpoint, captureTrace())
+        appendLog("network.request.started", RuntimeLogLevel.INFO, mapOf("endpoint" to endpoint))
+        return observation
+    }
+
+    /** Finish an observation once, including after an asynchronous request returns to the owning thread. */
+    fun finishNetwork(
+        observation: NetworkObservation?,
+        completion: RuntimeNetworkCompletion,
+        retries: Int = 0,
+        mockMatched: Boolean,
+    ) {
+        val elapsedMs = observation?.finish(traceOwner) ?: return
+        withTrace(observation.trace) {
+            appendLog(
+                "network.request.completed", RuntimeLogLevel.INFO,
+                mapOf(
+                    "endpoint" to observation.endpoint,
+                    "statusClass" to completion.statusClass,
+                    "latencyMs" to elapsedMs.coerceIn(0, 3_600_000).toInt(),
+                    "retries" to retries.coerceIn(0, 100),
+                    "cancelled" to (completion == RuntimeNetworkCompletion.Cancelled),
+                    "mockMatched" to mockMatched,
+                ),
             )
+        }
+    }
+
+    /** Report an app-confirmed write outcome or a comparison after reading registered storage. */
+    fun recordStorage(key: String, observation: RuntimeStorageObservation) {
+        if (key !in storageReaders) return
+        when (observation) {
+            RuntimeStorageObservation.SaveSucceeded ->
+                appendLog("storage.save.succeeded", RuntimeLogLevel.INFO, mapOf("storageKey" to key))
+            RuntimeStorageObservation.SaveFailed ->
+                appendLog("storage.save.failed", RuntimeLogLevel.WARNING, mapOf("storageKey" to key))
+            is RuntimeStorageObservation.Readback -> appendLog(
+                "storage.readback", RuntimeLogLevel.INFO,
+                mapOf("storageKey" to key, "matched" to observation.matched),
+            )
+        }
+    }
+
+    private fun appendLog(event: String, level: RuntimeLogLevel, fields: Map<String, Any>) {
+        val row = linkedMapOf(
+            "sequence" to logSequence.incrementAndGet(),
+            "event" to event,
+            "level" to level.wireValue,
+            "fields" to fields,
         )
+        activeTraceId?.let { row["traceId"] = it }
+        logs.addLast(row)
         while (logs.size > maxLogs) {
             logs.removeFirst()
         }
         publish()
+    }
+
+    private fun <T> withTraceId(id: String?, block: () -> T): T {
+        val previous = activeTraceId
+        activeTraceId = id
+        try {
+            return block()
+        } finally {
+            activeTraceId = previous
+        }
     }
 
     fun registerEndpoint(
@@ -277,7 +395,12 @@ class RuntimeKit(
      * `{id, ok: true, snapshot}` or `{id, ok: false, error: {code, message}}`.
      * Returns null if the request has no valid 32-char lowercase hex `id`.
      */
-    fun handleEnvelope(envelope: Map<String, Any?>): Map<String, Any?>? {
+    fun handleEnvelope(envelope: Map<String, Any?>): Map<String, Any?>? = handleEnvelope(envelope, false)
+
+    internal fun handleAuthenticatedStreamEnvelope(envelope: Map<String, Any?>): Map<String, Any?>? =
+        handleEnvelope(envelope, true)
+
+    private fun handleEnvelope(envelope: Map<String, Any?>, authenticated: Boolean): Map<String, Any?>? {
         val id = validRequestId(envelope["id"]) ?: return null
         val keys = envelope.keys
         val action = envelope["action"] as? String
@@ -286,7 +409,7 @@ class RuntimeKit(
         val result: MutableMap<String, Any?> = if (
             keys == setOf("id", "action", "params") && action != null && params != null
         ) {
-            handle(action, params).toMutableMap()
+            handle(action, params, id.takeIf { authenticated }).toMutableMap()
         } else {
             linkedMapOf(
                 "ok" to false,
@@ -300,23 +423,25 @@ class RuntimeKit(
         return result
     }
 
-    fun handle(action: String, params: Map<String, Any?>): Map<String, Any?> {
+    fun handle(action: String, params: Map<String, Any?>): Map<String, Any?> = handle(action, params, null)
+
+    private fun handle(action: String, params: Map<String, Any?>, actionTraceId: String?): Map<String, Any?> {
         return try {
             when (action) {
                 "inspect" -> {
                     if (params.isNotEmpty()) throw Failure.invalidArguments
                 }
-                "perform" -> performAction(params)
+                "perform" -> performAction(params, actionTraceId)
                 "mock" -> configureMock(params)
                 "reset" -> {
                     if (params.isNotEmpty()) throw Failure.invalidArguments
-                    resetHandler?.invoke()
+                    withTraceId(actionTraceId) { resetHandler?.invoke() }
                     for (endpoint in endpoints.values) {
                         endpoint.outcome = null
                         endpoint.hits = 0
                         endpoint.misses = 0
                     }
-                    sequence = 0
+                    // Stream readers deduplicate log sequences for the lifetime of this process.
                     logs.clear()
                 }
                 else -> throw Failure(
@@ -379,7 +504,7 @@ class RuntimeKit(
         )
     }
 
-    private fun performAction(params: Map<String, Any?>) {
+    private fun performAction(params: Map<String, Any?>, traceId: String?) {
         if (!params.keys.all { it == "name" || it == "args" }) {
             throw Failure.invalidArguments
         }
@@ -408,7 +533,7 @@ class RuntimeKit(
             val allowed = action.arguments[key] ?: throw Failure.invalidArguments
             if (value !in allowed) throw Failure.invalidArguments
         }
-        action.perform(decodedArgs)
+        withTraceId(traceId) { action.perform(decodedArgs) }
     }
 
     private fun configureMock(params: Map<String, Any?>) {

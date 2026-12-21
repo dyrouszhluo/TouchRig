@@ -27,7 +27,7 @@ MAX_SLOTS = 2
 MAX_LIST = 100
 EVENT_LIMIT = 200
 CONTROL_TIMEOUT = 22  # A control can observe a crash and wait for its bounded diagnosis.
-CONTROLS = {"stream", "gallery", "runtime", "gatt", "source", "pencil", "tap", "snapshot"}
+CONTROLS = {"debug", "timeline", "stream", "gallery", "runtime", "gatt", "source", "pencil", "tap", "snapshot"}
 
 
 class Store:
@@ -101,6 +101,9 @@ def finish(directory, record, cleanup, error=None):
     public = record["session"]
     public.update(state="error" if error else "stopped", stage="finished", cleanup=cleanup)
     public["media"]["active"] = False
+    if "debugger" in public:
+        public["debugger"] = {"state": "detached", "used": True,
+                              "nativeCommandUsed": public["debugger"].get("nativeCommandUsed", False)}
     if "runtimeStream" in public:
         public["runtimeStream"] = {"state": "stopped", "connected": False, "freshness": "unknown"}
     if error:
@@ -282,7 +285,7 @@ def _contact(directory, action, args):
     if len(payload) > REQUEST_LIMIT:
         raise invalid("request")
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout=180 if action == "gallery" else CONTROL_TIMEOUT) as conn:
+        with socket.create_connection(("127.0.0.1", port), timeout={"gallery": 180, "debug": 85}.get(action, CONTROL_TIMEOUT)) as conn:
             conn.sendall(payload)
             with conn.makefile("rb") as stream:
                 line = stream.readline(REQUEST_LIMIT + 1)
@@ -365,6 +368,9 @@ def call(project: Path, action: str, args: dict) -> dict:
                 return ok(session=public)
             if action == "events":
                 return ok(events=events(directory, args["after"]))
+            if action == "timeline" and (public["state"] != "running" or public.get("stage") == "diagnose_exit"):
+                from .trace_tools import read
+                return ok(**read(directory, args), platform="ios", sessionId=public["id"])
             if action == "stop":
                 if public["state"] in ("starting", "running"):
                     public.update(state="stopping", stage="stopping")
@@ -381,6 +387,28 @@ def call(project: Path, action: str, args: dict) -> dict:
         return failure(SessionError("MISSING_CAPABILITY", "A required session provider is unavailable.", 3))
     except Exception:
         return failure(SessionError("SESSION_ERROR", "AppLoop could not complete the session operation.", 4))
+
+
+def local_lldb(project: Path, session_id: str, consent: bool):
+    """Native interpreter output stays on the terminal and out of stored receipts."""
+    try:
+        if not consent or not sys.stdin.isatty() or not sys.stdout.isatty():
+            raise SessionError("LOCAL_CONSENT_REQUIRED", "Use an interactive local terminal.", 3)
+        from .debugger import LOCAL_COMMANDS
+        store = Store(project)
+        with store.lock():
+            folder, record = store.load(session_id)
+            _ready(record["session"], "debug")
+        print("Use a disposable Debug process. Native output may contain private data.", file=sys.stderr)
+        print("Choose one command from " + ", ".join(sorted(LOCAL_COMMANDS)), file=sys.stderr)
+        command = input("LLDB > ").strip()
+        if command not in LOCAL_COMMANDS:
+            raise invalid("native command")
+        return _contact(folder, "_native_lldb", {"sessionId": session_id, "command": command})
+    except SessionError as exc:
+        return failure(exc)
+    except (EOFError, OSError):
+        return failure(SessionError("LOCAL_CONSENT_REQUIRED", "No command was authorized.", 3))
 
 
 def _preview_frame(project: Path, session_id: str) -> bytes:

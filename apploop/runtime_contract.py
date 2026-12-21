@@ -16,6 +16,7 @@ ENDPOINTS = ("success", "http-500", "timeout")
 CHARACTERISTICS = ("2A37", "FFF1")
 _STATES = ("idle", "advertising", "scanned", "connected")
 _SYMBOL = re.compile(r"[A-Za-z0-9._-]{1,64}")
+_TRACE_ID = re.compile(r"[0-9a-f]{32}")
 _SENSITIVE = re.compile(
     r"password|passcode|passwd|credential|secret|bearer|token|cookie|authorization|"
     r"sessionid|e-?mail|phone|privatekey|api[-_]?key|accountid|userid|header|payload", re.I)
@@ -92,8 +93,12 @@ def _runtime(raw):
                  and row.get("level") in ("info", "warning", "error"))
         last = row["sequence"]
         if _safe(row.get("event")):
-            result["logs"].append({"sequence": last, "level": row["level"], "event": row["event"],
-                                   "fields": _fields(row.get("fields"))})
+            log = {"sequence": last, "level": row["level"], "event": row["event"],
+                   "fields": _fields(row.get("fields"))}
+            trace_id = row.get("traceId")
+            if type(trace_id) is str and _TRACE_ID.fullmatch(trace_id):
+                log["traceId"] = trace_id
+            result["logs"].append(log)
     return result
 
 

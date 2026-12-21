@@ -1,4 +1,4 @@
-"""One detached listener for one Android process. No app state is persisted here."""
+"""One listener and bounded, projected evidence for an opted-in Android process."""
 
 from contextlib import suppress
 import hmac
@@ -23,6 +23,7 @@ from .runtime_contract import validate_params
 from .runtime_stream import RuntimeStream
 from .session_protocol import SESSION_ID, SessionError, failure, invalid, ok, private_directory, read_json
 from .stream_query import query
+from .timeline import Timeline
 
 
 _TTL = 1200
@@ -149,14 +150,31 @@ class Worker:
             return {"connected": False}
         if action == "read":
             return query(stream, args)
+        if action == "timeline":
+            from .trace_tools import read
+            return read(self.folder, args, self.timeline)
+        if action == "trace_begin":
+            return {"actionId": self.timeline.begin(args.get("action"), args)}
+        if action == "trace_finish":
+            self.timeline.finish(args.get("actionId"), ok=args.get("ok"), code=args.get("code"))
+            return {}
         if action != "request" or not isinstance(args.get("id"), str) or not SESSION_ID.fullmatch(args["id"]):
             raise invalid("id")
         params = validate_params("runtime", args.get("action"), args.get("params"))
-        return {"snapshot": stream.request(args["id"], args["action"], params), "transport": "stream"}
+        identity = self.timeline.begin("runtime", {"operation": args["action"], "params": params})
+        try:
+            snapshot = stream.request(args["id"], args["action"], params, trace_id=identity)
+        except SessionError as error:
+            self.timeline.finish(identity, ok=False, code=error.code)
+            raise
+        self.timeline.finish(identity, ok=True)
+        return {"snapshot": snapshot, "transport": "stream", "actionId": identity}
 
     def publish(self, stream):
         status = stream.status()
         summary = {field: status[field] for field in ("state", "connected", "seq", "processInstance", "freshness")}
+        if summary["state"] != getattr(self, "_last", {}).get("state"):
+            self.timeline.event("lifecycle", {"state": summary["state"]})
         if summary != getattr(self, "_last", None) or time.monotonic() - self._updated >= 3:
             _atomic_json(self.folder / ".link", {**summary, "updatedAt": time.time(), "expiresAt": self.expires,
                                                 "package": self.package})
@@ -164,7 +182,10 @@ class Worker:
 
     def run(self, parent):
         self.pid = _opted_in(self.serial, self.package)
-        with socket.socket() as control, RuntimeStream("android", self.package) as stream:
+        with Timeline(self.folder) as timeline, socket.socket() as control, RuntimeStream(
+                "android", self.package, on_state=timeline.observe) as stream:
+            self.timeline = timeline
+            self.timeline.event("lifecycle", {"state": "starting"})
             control.bind(("127.0.0.1", 0))
             control.listen(8)
             control.settimeout(.2)
@@ -187,7 +208,16 @@ class Worker:
                 if time.monotonic() >= check_at:
                     if not self.owns_device():
                         return
-                    if _app_pid(self.serial, self.package) != self.pid:
+                    try:
+                        current_pid = _app_pid(self.serial, self.package)
+                    except Fault:
+                        # A missing pidof reply alone may also mean a broken transport.
+                        self.timeline.event("lifecycle", {"state": "disconnected"})
+                        self.timeline.freeze("ANDROID_STREAM_UNAVAILABLE")
+                        return
+                    if current_pid != self.pid:
+                        self.timeline.event("lifecycle", {"state": "exited"})
+                        self.timeline.freeze("PROCESS_EXITED")
                         return
                     check_at = time.monotonic() + 3
                 try:
@@ -198,6 +228,7 @@ class Worker:
                     threading.Thread(target=self.serve, args=(conn, stream), daemon=True).start()
                 else:
                     conn.close()
+            self.timeline.event("lifecycle", {"state": "stopped"})
 
     def owns_device(self):
         if not self.lease_id:

@@ -25,6 +25,7 @@ TouchRig 沿用 `apploop` 作为命令和技能名称。
 | 鼠标操作虚拟 Pencil | `canvas --pencil`，见[鼠标书写与应用回读](references/studio.md#apple-pencil-与-pencilkit) |
 | 相机、麦克风、录音与 PencilKit | 先用合成源，核对 App 收到的数据和响应，见[输入探针](references/input-probes.md) |
 | 实时状态、登录、日志、网络 Mock、相册、虚拟蓝牙 | 先读 `session stream` 或 `android stream` 的快照，再按[运行时与跨端场景](references/runtime.md)等待业务条件 |
+| 崩溃、卡顿、断点和动作归因 | 用 `session timeline`、`session debug` 或 `android diagnostics` 读取[调试证据](references/debugging.md) |
 | Android 构建或操作、iOS 真机 | 读取[设备与项目](references/devices.md) |
 | MCP、CI、Mac Runner、签名与分发 | 读取[调用与交付](references/cli-ci-mcp.md) |
 
