@@ -1,10 +1,12 @@
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import struct
 import sys
 import tempfile
+from threading import Barrier
 import unittest
 from unittest.mock import patch
 import zlib
@@ -218,6 +220,35 @@ class AndroidTests(unittest.TestCase):
             self.call("emulator_start", avd="Test_AVD", timeoutSeconds=1)
         self.assertEqual(raised.exception.code, "ANDROID_BOOT_TIMEOUT")
         self.assertEqual([file.name for file in Leases(self.home).root.iterdir()], [".lock"])
+
+    def test_unrelated_projects_reserve_different_ports_before_console_bind(self):
+        # Neither fake child has bound its console yet. A bind-only check lets
+        # both launchers through with the same port during this window.
+        ready = Barrier(2, timeout=8)
+
+        def pending(_tool, _avd, port, _lease, _data, _timeout):
+            ready.wait()
+            return port
+
+        roots = [Leases(self.root / project / "home") for project in ("first", "second")]
+        with patch.object(Path, "home", return_value=self.root), \
+                patch.object(Leases, "_boot", side_effect=pending), ThreadPoolExecutor(2) as pool:
+            ports = list(pool.map(lambda lease: lease.start("Test_AVD", 5), roots))
+        self.assertEqual(len(set(ports)), 2)
+
+    def test_failed_boot_releases_port_for_another_project(self):
+        ports = []
+
+        def failed(_tool, _avd, port, _lease, _data, _timeout):
+            ports.append(port)
+            raise Fault("ANDROID_EMULATOR_START_FAILED", "Simulated boot failure.", 4)
+
+        with patch.object(Path, "home", return_value=self.root), patch.object(Leases, "_boot", side_effect=failed), \
+                patch("apploop.android_emulator.socket.socket"):
+            for project in ("a", "b"):
+                with self.assertRaisesRegex(Fault, "Simulated boot failure"):
+                    Leases(self.root / project).start("Test_AVD", 5)
+        self.assertEqual(ports, [5556, 5556])  # Fake ADB reports 5554 offline.
 
     def test_command_limits(self):
         with self.assertRaises(Fault) as limit:

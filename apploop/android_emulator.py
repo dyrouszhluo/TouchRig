@@ -50,18 +50,38 @@ def avds():
     return sorted({name for name in names if AVD.fullmatch(name)})
 
 
-def _find_port():
+@contextmanager
+def _reserve_port():
+    """Keep the console pair reserved until the emulator owns it or boot has failed."""
+    # Different projects and Studio demos may have unrelated state roots. The
+    # emulator cannot inherit the probe sockets, so hold a per-pair flock across
+    # the handoff. Never unlink a lock that another launcher may already have open.
+    root = Path.home() / "Library" / "Caches" / "TouchRig" / "android-ports"
     busy = {device["serial"] for device in devices()}
     for port in range(5554, 5682, 2):
         if f"emulator-{port}" in busy:
             continue
-        with socket.socket() as console, socket.socket() as transport:
+        path = root / str(port)
+        try:
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            raise Fault("ANDROID_EMULATOR_START_FAILED", "Cannot open the emulator port lock.", 4) from None
+        try:
             try:
-                console.bind(("127.0.0.1", port))
-                transport.bind(("127.0.0.1", port + 1))
-                return port
-            except OSError:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
                 continue
+            with socket.socket() as console, socket.socket() as transport:
+                try:
+                    console.bind(("127.0.0.1", port))
+                    transport.bind(("127.0.0.1", port + 1))
+                except OSError:
+                    continue
+            yield port
+            return
+        finally:
+            os.close(fd)
     raise Fault("ANDROID_EMULATOR_CAPACITY", "No Android emulator port pair is available.", 3)
 
 
@@ -232,12 +252,11 @@ class Leases:
     def start(self, avd, timeout):
         if avd not in avds():
             raise Fault("ANDROID_AVD_UNKNOWN", "The requested Android AVD is unavailable.", 3)
-        with self.lock():
-            return self._start(avd, timeout)
+        with self.lock(), _reserve_port() as port:
+            return self._start(avd, timeout, port)
 
-    def _start(self, avd, timeout):
+    def _start(self, avd, timeout, port):
         emulator = sdk_tool("emulator")
-        port = _find_port()
         lease_id = uuid.uuid4().hex
         data = self._data(lease_id)
         data.parent.mkdir(mode=0o700)

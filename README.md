@@ -16,7 +16,7 @@
 
 | 版本分支 | 能力 |
 | --- | --- |
-| `release/3.3.1` | Android Lab 重建页面时保持业务状态与连接，记录断线原因 |
+| `release/3.3.1` | 多项目并发启动模拟器时分配独立端口，Android Lab 重建页面时保持连接，记录意外断线原因 |
 | `release/3.3` | 交接、复测、证据校验、对比和重开 |
 | `release/3.2` | 在画布操作、检查和圈选，生成走查卡 |
 | `release/3.1` | [时间线](docs/timeline.md)、[LLDB](docs/debugger.md)、[Android 崩溃与 ANR](docs/android-diagnostics.md) |

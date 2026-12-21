@@ -8,6 +8,8 @@ Install Android SDK Platform-Tools for ADB. To start an AppLoop emulator, also i
 - `apploop_android_avds` lists AVD names. Call `apploop_android_emulator_start` with `avd` and, optionally, `timeoutSeconds` (default 180, maximum 600). It returns an explicit `serial` and project-scoped `leaseId` after ADB reports boot completion. AppLoop copies the AVD profile into its private lease directory and boots headlessly with read-only mode and snapshots disabled. The original AVD disk and saved state are excluded from the lease. [Emulator command-line options](https://developer.android.com/studio/run/emulator-commandline)
 - Use both `serial` and `leaseId` for owned emulator operations. When finished, call `apploop_android_emulator_stop` with the lease ID. AppLoop checks process ownership before signaling and removes the lease’s private files after exit. The project’s device list can recover a lease ID after a client disconnects.
 
+Launchers under the same macOS user reserve a console and ADB port pair until boot succeeds or fails. The advisory locks under `~/Library/Caches/TouchRig/android-ports` span independent workspaces and Studio sessions. Empty directories are reusable. The operating system releases the lock when the launcher exits. Existing listeners, offline devices and other launchers are skipped. Always use the returned serial and lease ID.
+
 ## Verify an app
 
 Use the same target arguments for each call.
