@@ -1,8 +1,10 @@
 import hmac
 import json
+from pathlib import Path
 import secrets
 import select
 import socket
+from tempfile import TemporaryDirectory
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -12,6 +14,7 @@ from apploop import runtime_stream
 from apploop.android_stream_worker import AndroidRuntimeStream
 from apploop.runtime_stream import RuntimeStream
 from apploop.session_protocol import SessionError
+from apploop.timeline import Timeline
 
 APP = "dev.apploop.fixture"
 PID = 710
@@ -77,10 +80,10 @@ class AppClient:
         secret = secret if key is None else key.encode("ascii")
         answer = hmac.digest(secret, ("app:" + transcript).encode(), "sha256").hex()
         auth = self.encode({"type": "auth", "proof": replay or answer})
-        state = self.encode({"type": "state", "seq": first_seq, "snapshot": first_snapshot or snapshot()})
-        if key is not None or replay is not None:
+        if key is not None or replay is not None or first_seq is None:
             self.conn.sendall(auth)
         else:
+            state = self.encode({"type": "state", "seq": first_seq, "snapshot": first_snapshot or snapshot()})
             self.conn.sendall(auth + state)
         return answer
 
@@ -95,8 +98,8 @@ class AppClient:
 
 
 class RuntimeStreamTests(unittest.TestCase):
-    def stream(self, platform="ios", *, bind=True):
-        stream = RuntimeStream(platform, APP)
+    def stream(self, platform="ios", *, bind=True, **callbacks):
+        stream = RuntimeStream(platform, APP, **callbacks)
         self.addCleanup(stream.close)
         stream.__enter__()
         if bind:
@@ -369,7 +372,8 @@ class RuntimeStreamTests(unittest.TestCase):
         self.assertEqual(stream.status()["seq"], 1)
 
     def test_timeout_and_malformed_reply_are_unknown_and_never_replayed(self):
-        stream = self.stream()
+        disconnects = []
+        stream = self.stream(on_disconnect=lambda *event: disconnects.append(event))
         app = self.connect(stream)
         pool = self.pool()
         request = pool.submit(stream.request, "may-have-run", "reset", {}, 0.1)
@@ -379,6 +383,7 @@ class RuntimeStreamTests(unittest.TestCase):
         self.assertEqual(timeout.exception.code, "SDK_NO_RECEIPT")
         self.assertIn("unknown", str(timeout.exception))
         self.assertIsNone(app.receive())
+        self.assertEqual(disconnects, [])
         app = self.connect(stream, first_seq=2)
         with self.assertRaises(SessionError) as reused:
             stream.request("may-have-run", "reset", {})
@@ -390,12 +395,68 @@ class RuntimeStreamTests(unittest.TestCase):
         with self.assertRaises(SessionError) as malformed:
             request.result(1)
         self.assertEqual(malformed.exception.code, "SDK_NO_RECEIPT")
+        self.assertEqual(disconnects, [("protocol", True)])
         self.assertIsNone(app.receive())
         self.assertEqual(stream.snapshot()["snapshot"], snapshot())
 
+    def test_android_eof_during_mutation_resyncs_without_replaying(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        with Timeline(Path(directory.name)) as timeline, AndroidRuntimeStream(
+                APP, PROCESS, on_state=timeline.observe,
+                on_disconnect=timeline.runtime_disconnected) as stream, ThreadPoolExecutor() as pool:
+            stream.bind_pid(PID)
+            app = self.connect(stream)
+            params = {"name": "set-route", "args": {"route": "settings"}}
+            action = timeline.begin("runtime", {"operation": "perform", "params": params})
+            lost = pool.submit(stream.request, "lost-mutation", "perform", params, trace_id=action)
+            sent = app.receive()
+            self.assertEqual(sent["params"], params)
+            app.close()
+
+            with self.assertRaises(SessionError) as unknown:
+                lost.result(1)
+            self.assertEqual(unknown.exception.code, "SDK_NO_RECEIPT")
+            self.assertFalse(stream.connected)
+            timeline.finish(action, ok=False, code=unknown.exception.code)
+            incident = timeline.query("incident")["incident"]
+            evidence = [row for row in incident["events"] if row["kind"] == "runtime.disconnected"]
+            self.assertEqual(len(evidence), 1)
+            self.assertEqual(evidence[0]["reason"], "peerClosed")
+            self.assertTrue(evidence[0]["awaitingReceipt"])
+            self.assertEqual(evidence[0]["runtimeSeq"], 1)
+            self.assertEqual(evidence[0]["processInstance"], PROCESS)
+
+            app = self.connect(stream, first_seq=2)
+            page = stream.changes(1, process_instance=PROCESS)
+            self.assertEqual(page["processInstance"], PROCESS)
+            self.assertTrue(page["gap"])
+            self.assertEqual(page["events"], [])
+            self.assertEqual(page["nextCursor"], 2)
+            self.assertEqual(page["snapshot"]["route"], "home")
+            with self.assertRaises(SessionError) as duplicate:
+                stream.request("lost-mutation", "perform", params)
+            self.assertEqual(duplicate.exception.code, "SDK_DUPLICATE_REQUEST")
+            self.assertFalse(select.select([app.conn], [], [], 0.02)[0])
+
+            current = pool.submit(stream.request, "fresh-mutation", "perform", params)
+            sent_after_reconnect = app.receive()
+            self.assertNotEqual(sent_after_reconnect["id"], sent["id"])
+            self.assertEqual(sent_after_reconnect["params"], params)
+            app.state(3, "settings")
+            app.reply(sent_after_reconnect, ok=True, snapshot=snapshot("settings"))
+            self.assertEqual(current.result(1)["route"], "settings")
+            confirmed = stream.wait("route", "settings", page["nextCursor"], PROCESS, 1000)
+            self.assertTrue(confirmed["matched"])
+            self.assertFalse(confirmed["gap"])
+            self.assertEqual(confirmed["matchSeq"], 3)
+
     def test_close_wakes_requests_and_polls_and_cleans_up_listener(self):
-        stream = self.stream("android")
+        disconnects = []
+        stream = self.stream("android", on_disconnect=lambda *event: disconnects.append(event))
         app = self.connect(stream)
+        foreign = self.client(stream)
+        self.assertIsNone(foreign.authenticate(pid=PID + 1))
         pool = self.pool()
         request = pool.submit(stream.request, "closing-request", "inspect", {})
         self.assertEqual(app.receive()["action"], "inspect")
@@ -409,8 +470,36 @@ class RuntimeStreamTests(unittest.TestCase):
         self.assertEqual(closed.exception.code, "SDK_NO_RECEIPT")
         self.assertFalse(poll.result(1)["connected"])
         self.assertFalse(waiting.result(1)["matched"])
+        self.assertEqual(disconnects, [])
         with self.assertRaises(OSError):
             self.client(stream)
+
+    def test_idle_disconnect_requires_a_published_baseline(self):
+        disconnects = []
+        with patch.object(runtime_stream, "_IDLE_TIMEOUT", 0.1):
+            stream = self.stream(on_disconnect=lambda *event: disconnects.append(event))
+            waiting = self.client(stream)
+            self.assertIsNotNone(waiting.authenticate(first_seq=None))
+            self.assertIsNone(waiting.receive())
+            self.assertEqual(disconnects, [])
+
+            active = self.connect(stream)
+            self.assertIsNone(active.receive())
+            until(lambda: not stream.connected)
+            self.assertEqual(disconnects, [("idleTimeout", False)])
+
+    def test_failed_request_write_reports_sanitized_io_error_once(self):
+        disconnects = []
+        stream = self.stream(on_disconnect=lambda *event: disconnects.append(event))
+        app = self.connect(stream)
+        with patch.object(socket.socket, "sendall", side_effect=BrokenPipeError("private detail")):
+            with self.assertRaises(SessionError) as error:
+                stream.request("failed-write", "reset", {})
+        self.assertEqual(error.exception.code, "SDK_NO_RECEIPT")
+        self.assertNotIn("private detail", str(error.exception))
+        self.assertIsNone(app.receive())
+        stream.close()
+        self.assertEqual(disconnects, [("ioError", True)])
 
     def test_invalid_controls_never_write_to_app(self):
         stream = self.stream()

@@ -20,6 +20,7 @@ iOS 取会话操作返回的 `actionId`。Android 在连接 Debug 流后，已�
 
 - `begin(action, args)` 返回宿主分配的 32 位十六进制 `actionId`。用同一个 ID 调用 `finish(actionId, ok=True)` 或 `finish(actionId, ok=False, code=...)`，可以跨线程调用。应在每个实际执行的动作前后记录边界，已缓存的重试回执可复用原 ID。
 - `observe(seq, process_instance, snapshot, gap=False)` 接收与序号对应的 RuntimeKit 公开快照。连接重同步时传入 `gap=True`，即使序号连续。新进程和重同步后的首个快照记为基线。日志序号按进程去重。
+- `runtime_disconnected(reason, awaiting_receipt)` 记录已认证且已收到基线的 SDK 连接异常。事件 `runtime.disconnected` 的原因来自宿主的传输观测，可为 `peerClosed`（收到连接结束信号）、`ioError`（传输读写失败）、`protocol`（消息不符合协议）或 `idleTimeout`（连接空闲超时）。`awaitingReceipt` 表示断开时有请求尚未收到回执。事件只保存原因类别、回执状态和最后收到的运行时位置。请求本身超时仍由动作结果 `SDK_NO_RECEIPT` 记录。
 - `event(kind, data)` 支持 `lifecycle` 和 `debugger.stopped`、`debugger.running`、`debugger.attached`、`debugger.detached`、`debugger.exited`。调试器可传入宿主产生的 `stopId` 和正在执行的 `actionId`。停止原因接受 `pause`、`breakpoint`、`exception`、`signal`、`step`、`entry` 和 `unknown`。
 - `freeze(reason)` 保存最近故障前最多 30 秒的证据，失败动作结束时也会冻结。检测到退出时立即用 `APP_EXITED` 冻结。之后若确认崩溃，可用 `APP_CRASHED` 更新原因，原冻结时间保留在 `ts`，确认时间在 `confirmedAt`。已确认崩溃的窗口优先于后续普通失败。
 - `query(operation, args)` 读取活动时间线。Worker 停止时调用 `close()`，等待后台写线程完成最后一次检查点写入。

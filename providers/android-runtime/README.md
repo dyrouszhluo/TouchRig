@@ -13,7 +13,9 @@ Use `debugImplementation` for the Android bridge and declare `android.permission
 
 See [RuntimeKit action traces](../../docs/runtime-traces.md) for registering evidence and carrying action context into callbacks.
 
-Stop the bridge when the Activity detaches. Pass `retainStreamConfiguration = true` when the Activity is recreating for a configuration change, then start the replacement bridge with the same opted-in Intent. Its new connection keeps the process instance and continues the snapshot and log sequences, authenticates with a fresh nonce, and sends the replacement Activity's current state. Socket I/O, heartbeat transmission, and reconnect backoff run on background threads. Apply app-specific state retention separately if the Activity model must persist across recreation.
+Choose the bridge lifetime to match the registered state. [Android Lab](../../examples/android-lab/README.md#recreating-the-activity) keeps a model and its bridge across configuration changes, uses the application context and detaches the view callback on destruction. This avoids interrupting in-flight operations when only the view is replaced. Never retain a destroyed Activity or its views in model observers.
+
+For Activity-scoped state, stop the bridge when the Activity detaches. Pass `retainStreamConfiguration = true` when the Activity is recreating for a configuration change, then start the replacement bridge with the same opted-in Intent. Its new connection keeps the process instance and continues the snapshot and log sequences, authenticates with a fresh nonce, and sends the replacement Activity's current state. Socket I/O, heartbeat transmission, and reconnect backoff run on background threads. Apply app-specific state retention separately if the Activity model must persist across recreation.
 
 ## Host enrollment
 

@@ -7,12 +7,20 @@ import android.widget.Button
 import android.widget.TextView
 
 class MainActivity : Activity() {
-    private val model = AppModel()
+    // Retain only model-scoped objects. Views and their render callback belong to one Activity.
+    private class LabSession {
+        val model = AppModel()
+        val runtime = RuntimeBootstrap()
+    }
+
+    private lateinit var session: LabSession
+    private val model get() = session.model
     private lateinit var signedInIndicator: View
     private lateinit var statusText: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        session = lastNonConfigurationInstance as? LabSession ?: LabSession()
         setContentView(R.layout.activity_main)
 
         signedInIndicator = findViewById(R.id.signedInIndicator)
@@ -30,12 +38,15 @@ class MainActivity : Activity() {
         }
 
         model.onStateChanged = ::render
-        RuntimeBootstrap.attach(this, intent, model)
+        session.runtime.attach(applicationContext, intent, model)
         render()
     }
 
+    override fun onRetainNonConfigurationInstance(): Any = session
+
     override fun onDestroy() {
-        RuntimeBootstrap.detach(this)
+        model.onStateChanged = {}
+        if (!isChangingConfigurations) session.runtime.detach()
         super.onDestroy()
     }
 

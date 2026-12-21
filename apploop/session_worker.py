@@ -505,7 +505,8 @@ class Worker:
             environment.update(self.preview.env)
         from .runtime_stream import RuntimeStream
         from .inventory import _key
-        self.stream = stack.enter_context(RuntimeStream("ios", bundle, on_state=self.timeline.observe))
+        self.stream = stack.enter_context(RuntimeStream("ios", bundle, on_state=self.timeline.observe,
+                                                       on_disconnect=self.timeline.runtime_disconnected))
         stack.callback(self.debugger.close)
         environment.update(APPLOOP_STREAM_PORT=str(self.stream.port), APPLOOP_STREAM_KEY=self.stream.key)
         self.stage("launching", "Launching the simulator app.", bundleId=bundle,

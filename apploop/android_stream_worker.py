@@ -113,8 +113,8 @@ def _map(folder, serial, port, package):
 class AndroidRuntimeStream(RuntimeStream):
     """Review-only probe for the matching opted-in Android stream process."""
 
-    def __init__(self, package, probe_instance, *, on_state):
-        super().__init__("android", package, on_state=on_state)
+    def __init__(self, package, probe_instance, *, on_state, on_disconnect=None):
+        super().__init__("android", package, on_state=on_state, on_disconnect=on_disconnect)
         self.probe_instance = probe_instance
         self._debugger_probe = None
         self._debugger_state = None
@@ -252,7 +252,8 @@ class Worker:
     def run(self, parent):
         self.pid, probe_instance = _opted_in(self.serial, self.package)
         with Timeline(self.folder) as timeline, socket.socket() as control, AndroidRuntimeStream(
-                self.package, probe_instance, on_state=timeline.observe) as stream:
+                self.package, probe_instance, on_state=timeline.observe,
+                on_disconnect=timeline.runtime_disconnected) as stream:
             self.timeline = timeline
             self.timeline.event("lifecycle", {"state": "starting"})
             control.bind(("127.0.0.1", 0))

@@ -3,6 +3,12 @@
 Debug-only sample Android app consuming `providers/android-runtime` in `src/debug` only.
 Release builds compile against a no-op stub (`src/release`). The RuntimeKit dependency and the Internet permission for its loopback socket are declared only in Debug.
 
+## Recreating the Activity
+
+The sample keeps its model and Debug bridge in the same non-configuration instance. A density or orientation change replaces the screen and its render callback. The session, login, mocks and stream stay attached to the model. Finishing the Activity stops the bridge. Process death starts a new session.
+
+The optional Android smoke test changes display density on its own disposable emulator, checks the new view bounds and the retained login, then checks that the stream has no gap and can still reset the app. It restores the density before releasing the emulator.
+
 ## Toolchain Requirements
 
 - JDK 17

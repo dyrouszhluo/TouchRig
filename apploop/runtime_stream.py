@@ -182,7 +182,7 @@ def _value_at(snapshot, path):
 class RuntimeStream:
     """Own the listener, authenticated app connection and memory-only history for one target lease."""
 
-    def __init__(self, platform: str, app_id: str, *, on_state=None):
+    def __init__(self, platform: str, app_id: str, *, on_state=None, on_disconnect=None):
         if type(platform) is not str or platform not in ("ios", "android"):
             raise invalid("platform")
         if not _matches(_APP_ID, app_id):
@@ -209,6 +209,7 @@ class RuntimeStream:
         self._pending = None
         self._mutations = set()
         self._on_state = on_state
+        self._on_disconnect = on_disconnect
         self._paused = False
         self._resumed_at = 0
         self._interrupted = deque(maxlen=16)
@@ -332,6 +333,7 @@ class RuntimeStream:
             self._changed.notify_all()
 
     def _serve(self, peer):
+        reason = None
         try:
             frames = _Frames(peer.conn)
             self._authenticate(peer, frames)
@@ -345,15 +347,32 @@ class RuntimeStream:
                             continue
                     raise
                 self._receive(peer, packet)
-        except (OSError, EOFError, ValueError, RecursionError, SessionError):
-            pass
+        except EOFError:
+            reason = "peerClosed"
+        except TimeoutError:
+            reason = "idleTimeout"
+        except OSError:
+            reason = "ioError"
+        except (ValueError, RecursionError, SessionError):
+            reason = "protocol"
         finally:
-            peer.conn.close()
             with self._changed:
+                peer.conn.close()
                 self._clients.pop(peer.conn, None)
-                if self._peer is peer:
-                    self._peer = None
-                    self._changed.notify_all()
+                self._detach_peer(peer, reason)
+
+    def _detach_peer(self, peer, reason):
+        if self._peer is not peer:
+            return
+        self._peer = None
+        if reason is not None and peer.ready and self._on_disconnect is not None:
+            pending = self._pending
+            awaiting_receipt = (pending is not None and pending.peer is peer and pending.reply is None
+                                and pending.identity not in self._interrupted)
+            # Like on_state, append evidence before waking a request or admitting a new baseline.
+            with suppress(Exception):
+                self._on_disconnect(reason, awaiting_receipt)
+        self._changed.notify_all()
 
     def _receive(self, peer, packet):
         kind = packet.get("type")
@@ -574,6 +593,7 @@ class RuntimeStream:
                 peer = self._peer
                 pending = _Pending(peer, wire_id)
                 self._pending = pending
+            disconnect_reason = None
             try:
                 with peer.writes:
                     peer.conn.sendall(packet + b"\n")
@@ -587,14 +607,14 @@ class RuntimeStream:
                     if pending.reply is None:
                         raise _unknown()
             except OSError:
+                disconnect_reason = "ioError"
                 raise _unknown() from None
             finally:
                 with self._changed:
-                    self._pending = None
                     if pending.reply is None and self._peer is peer and wire_id not in self._interrupted:
-                        self._peer = None
+                        self._detach_peer(peer, disconnect_reason)
                         _shutdown(peer.conn)
-                        self._changed.notify_all()
+                    self._pending = None
             if "error" in pending.reply:
                 raise SessionError("RUNTIME_" + pending.reply["error"], "The Debug SDK rejected this operation.", 2)
             return pending.reply["snapshot"]

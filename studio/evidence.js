@@ -14,6 +14,7 @@ function createStudioEvidence({api, onLegacy}) {
   const eventNames = {
     "runtime.baseline": "应用状态基线", "runtime.changed": "应用状态变化",
     "runtime.gap": "SDK 状态缺口", "runtime.log-gap": "结构化日志缺口",
+    "runtime.disconnected": "SDK 连接中断",
     "runtime.process-changed": "应用进程切换", "runtime.log": "结构化日志",
     "debugger.stopped": "调试器已暂停", "debugger.running": "调试器已恢复",
     "debugger.attached": "调试器已附加", "debugger.detached": "调试器已分离",
@@ -29,6 +30,9 @@ function createStudioEvidence({api, onLegacy}) {
   const debugNames = {
     detached: "未附加", attaching: "正在附加", running: "已附加 · 运行中",
     stopped: "已暂停", exited: "调试目标已退出", error: "调试器出错"
+  };
+  const disconnectReasons = {
+    peerClosed: "对端关闭连接", ioError: "传输读写失败", protocol: "SDK 消息不符合协议", idleTimeout: "连接空闲超时"
   };
   const stopReasons = {
     pause: "手动暂停", breakpoint: "命中断点", exception: "异常停止", signal: "收到信号",
@@ -113,6 +117,9 @@ function createStudioEvidence({api, onLegacy}) {
         typeof row.matched === "boolean" ? (row.matched ? "读回匹配" : "读回不匹配") : ""
       ];
       case "runtime.gap": return [eventNames[row.kind], row.fromSeq ? `缺少序号 ${row.fromSeq} 至 ${row.throughSeq}` : "SDK 重连期间存在未观测区间"];
+      case "runtime.disconnected": return [
+        eventNames[row.kind], label(disconnectReasons, row.reason, "断开原因未知"), row.awaitingReceipt ? "有请求尚未收到回执" : ""
+      ];
       case "runtime.log-gap": return [eventNames[row.kind], `缺少日志 ${row.fromLogSeq} 至 ${row.throughLogSeq}`];
       case "debugger.stopped": return [eventNames[row.kind], label(stopReasons, row.reason, "暂停原因未知")];
       case "incident.frozen":
@@ -125,7 +132,7 @@ function createStudioEvidence({api, onLegacy}) {
   function buildRow(event, association, allowAction) {
     const row = make("li", "evidence-row");
     if (event.kind === "debugger.stopped") row.dataset.tone = "pause";
-    else if (["runtime.gap", "runtime.log-gap", "incident.confirmed"].includes(event.kind) ||
+    else if (["runtime.gap", "runtime.log-gap", "runtime.disconnected", "incident.confirmed"].includes(event.kind) ||
         event.kind === "action.finished" && !event.ok) row.dataset.tone = "attention";
     const time = make("time", "", timeLabel(event.ts));
     const content = make("div", "evidence-row-content");

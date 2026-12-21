@@ -30,6 +30,7 @@ _MAX_SEQUENCE = 2**53 - 1
 _UNKNOWN = object()
 _ACTIONS = set("tap tapPoint swipe runtime gallery source pencil gatt snapshot debug review handoff start stop install".split())
 _LIFECYCLE = set("starting running stopping stopped error exited disconnected stale connected reconnected".split())
+_DISCONNECT_REASONS = {"peerClosed", "ioError", "protocol", "idleTimeout"}
 _DEBUG_EVENTS = set("debugger.stopped debugger.running debugger.attached debugger.detached debugger.exited "
                     "debugger.attaching debugger.error debugger.native".split())
 _STOP_REASONS = set("pause breakpoint exception signal step entry unknown".split())
@@ -460,6 +461,14 @@ class Timeline:
                 log_seq = number
             self._latest = {**position, "state": state, "logSeq": log_seq}
             self._mark_dirty()
+
+    def runtime_disconnected(self, reason: str, awaiting_receipt: bool):
+        if _choice(reason, _DISCONNECT_REASONS) is None or type(awaiting_receipt) is not bool:
+            return
+        with self._changed:
+            if not self._closed:
+                self._append("runtime.disconnected", reason=reason, awaitingReceipt=awaiting_receipt,
+                             **self._position())
 
     def event(self, kind: str, data: dict):
         if type(kind) is not str or kind not in _DEBUG_EVENTS | {"lifecycle"}:
