@@ -228,26 +228,125 @@ def bind(project: Path, card: dict, run_id: str) -> dict:
         return _result(run_id, "INVALID_EVIDENCE")
 
 
+def _passing_pair(engine, card, run_id):
+    scenario = _card(engine, card)
+    saved = _mapping(card.get("baseline"))
+    _require(saved.get("eligible") is True and _match(_RUN, saved.get("runId")), "BASELINE_REQUIRED")
+    baseline, parent = _baseline(engine, card, scenario, saved["runId"])
+    _require(baseline == saved, "BASELINE_CHANGED")
+    stored, current = _run(engine, card, scenario, run_id)
+    _require(stored.get("parentCompleteAtSubmit") is True, "PARENT_NOT_COMPLETE")
+    _require(current["startedAt"] > max(card["createdAt"], parent["finishedAt"]), "STALE_RUN")
+    comparison = regression.compare(parent, current)
+    _require(comparison["regressionCleared"], comparison["reason"])
+    _require(current.get("fixCheck") == comparison, "INCOMPLETE_EVIDENCE")
+    source = provenance.tree_digest(engine.project, source=True, cancelled=lambda: False)
+    _require(source == current["provenance"]["sourceDigest"], "STALE_SOURCE")
+    proof = _result(run_id, "REGRESSION_CLEARED", eligible=True, baselineRunId=saved["runId"],
+                   specDigest=scenario[0]["specDigest"], assertionId=baseline["assertionId"], step=baseline["step"])
+    return proof, scenario, parent, current
+
+
 def check(project: Path, card: dict, run_id: str) -> dict:
     """Check eligibility for human confirmation using the linked, fresh passing run."""
     try:
-        engine = Engine(project)
-        scenario = _card(engine, card)
-        saved = _mapping(card.get("baseline"))
-        _require(saved.get("eligible") is True and _match(_RUN, saved.get("runId")), "BASELINE_REQUIRED")
-        baseline, parent = _baseline(engine, card, scenario, saved["runId"])
-        _require(baseline == saved, "BASELINE_CHANGED")
-        stored, current = _run(engine, card, scenario, run_id)
-        _require(stored.get("parentCompleteAtSubmit") is True, "PARENT_NOT_COMPLETE")
-        _require(current["startedAt"] > max(card["createdAt"], parent["finishedAt"]), "STALE_RUN")
-        comparison = regression.compare(parent, current)
-        _require(comparison["regressionCleared"], comparison["reason"])
-        _require(current.get("fixCheck") == comparison, "INCOMPLETE_EVIDENCE")
-        source = provenance.tree_digest(engine.project, source=True, cancelled=lambda: False)
-        _require(source == current["provenance"]["sourceDigest"], "STALE_SOURCE")
-        return _result(run_id, "REGRESSION_CLEARED", eligible=True, baselineRunId=saved["runId"],
-                       specDigest=scenario[0]["specDigest"], assertionId=baseline["assertionId"], step=baseline["step"])
+        return _passing_pair(Engine(project), card, run_id)[0]
     except _Ineligible as error:
         return _result(run_id, str(error))
     except (OSError, ValueError, RuntimeError):
         return _result(run_id, "INVALID_EVIDENCE")
+
+
+def _known(identity):
+    """Only signed-out or the project-specific commitment to a registered alias."""
+    if identity == {"status": "signed-out"}:
+        return True
+    item = _mapping(identity)
+    return (set(item) == {"status", "accountProof"} and item.get("status") == "signed-in"
+            and _match(acceptance.DIGEST, item.get("accountProof")))
+
+
+def _identities(report, actions):
+    identity = _mapping(report.get("testIdentity"))
+    samples = identity.get("restarts")
+    _require(type(identity.get("version")) is int and identity["version"] == 1
+             and _known(identity.get("before")) and _known(identity.get("after"))
+             and type(samples) is list, "ACCOUNT_UNAVAILABLE")
+    steps = [i for i, op in enumerate(actions[:len(report["assertions"]) - 1], 1) if op == "coldRestart"]
+    _require(len(steps) == len(samples) and all(
+        type(_mapping(item).get("step")) is int and item["step"] == step and _known(item.get("identity"))
+        for step, item in zip(steps, samples)), "ACCOUNT_UNAVAILABLE")
+    return identity
+
+
+def _account(card):
+    runtime = _mapping(_mapping(card.get("context")).get("runtime"))
+    login = dict(_mapping(runtime.get("login")))
+    if "accountProof" in runtime:
+        login["accountProof"] = runtime["accountProof"]
+    _require(_known(login), "ACCOUNT_UNAVAILABLE")
+    return login
+
+
+def baseline(project, card, run_id):
+    """Validate an original failure and require independent account observations."""
+    try:
+        engine = Engine(project)
+        scenario = _card(engine, card)
+        result, report = _baseline(engine, card, scenario, run_id)
+        account = _identities(report, scenario[3])
+        _require(account["after"] == _account(card), "ACCOUNT_MISMATCH")
+        return result
+    except _Ineligible as error:
+        return _result(run_id, str(error))
+    except (OSError, ValueError, RuntimeError):
+        return _result(run_id, "INVALID_EVIDENCE")
+
+
+def _screenshot(engine, report, card):
+    """Read only the checksum-bound image from this specific scenario execution."""
+    proof = _mapping(report.get("screenProof"))
+    _require(card["scenario"]["allowScreenshot"] and _match(acceptance.DIGEST, proof.get("digest"))
+             and _match(_RUN, proof.get("processInstance")) and _timestamp(proof.get("seq")), "FRAME_REQUIRED")
+    runtime = card["context"]["runtime"]
+    _require(proof["processInstance"] != runtime.get("processInstance"), "PROCESS_UNCHANGED")
+    _require(proof.get("route") and proof["route"] == runtime.get("route"), "ROUTE_CHANGED")
+    indexed = [entry for entry in report["artifacts"] if _mapping(entry).get("id") == "smoke.png"]
+    _require(len(indexed) == 1 and type(indexed[0].get("size")) is int
+             and 0 < indexed[0]["size"] <= 16 << 20, "INVALID_ARTIFACT")
+    try:
+        path = engine.root / report["runId"] / "work" / "artifacts"
+        with _directory(path) as directory, _regular(directory, "smoke.png") as (fd, info):
+            with os.fdopen(os.dup(fd), "rb") as stream:
+                image = stream.read((16 << 20) + 1)
+    except OSError:
+        raise _Ineligible("INVALID_ARTIFACT") from None
+    _require(image.startswith(b"\x89PNG\r\n\x1a\n") and sha256(image).hexdigest() == proof["digest"]
+             and info.st_size == len(image) == indexed[0]["size"]
+             and report["startedAt"] <= info.st_mtime_ns // 1_000_000 <= report["finishedAt"], "INVALID_ARTIFACT")
+    return image
+
+
+def linked(project, card, run_id, *, with_image):
+    """Only return evidence from the original scenario on matching test identities."""
+    try:
+        engine = Engine(project)
+        result, scenario, parent, report = _passing_pair(engine, card, run_id)
+        before = _identities(parent, scenario[3])
+        after = _identities(report, scenario[3])
+        _require(before["before"] == after["before"] and before["after"] == after["after"] == _account(card)
+                 and before["restarts"] == after["restarts"][:len(before["restarts"])], "ACCOUNT_MISMATCH")
+        _require(report["provenance"]["appDigest"] != parent["provenance"]["appDigest"]
+                 and report["provenance"]["appDigest"] != card["build"]["appDigest"], "BUILD_UNCHANGED")
+        image = _screenshot(engine, report, card) if with_image else None
+        proof = _mapping(report.get("screenProof"))
+        result.update(build=report["provenance"], device={"platform": "ios", "model": card["device"]["model"],
+                                                        "bundleId": card["device"]["bundleId"]},
+                      startedAt=report["startedAt"], finishedAt=report["finishedAt"],
+                      assertions=len(report["assertions"]), runtime={"login": {"status": after["after"]["status"]},
+                                                                   "route": proof.get("route")})
+        return result, image
+    except _Ineligible as error:
+        return _result(run_id, str(error)), None
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+        return _result(run_id, "INVALID_EVIDENCE"), None

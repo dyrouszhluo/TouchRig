@@ -390,22 +390,37 @@ def call(project: Path, action: str, args: dict) -> dict:
         return failure(SessionError("SESSION_ERROR", "AppLoop could not complete the session operation.", 4))
 
 
-def local_lldb(project: Path, session_id: str, consent: bool):
+def local_lldb(project: Path, session_id: str, consent: bool, *, expression=False):
     """Native interpreter output stays on the terminal and out of stored receipts."""
     try:
         if not consent or not sys.stdin.isatty() or not sys.stdout.isatty():
             raise SessionError("LOCAL_CONSENT_REQUIRED", "Use an interactive local terminal.", 3)
-        from .debugger import LOCAL_COMMANDS
+        from .debugger import LOCAL_COMMANDS, validate_local_expression
         store = Store(project)
         with store.lock():
             folder, record = store.load(session_id)
             _ready(record["session"], "debug")
+        current = call(project, "debug", {"sessionId": session_id, "operation": "status"})
+        if current.get("error"):
+            return current
+        debugger = current.get("debugger", {})
+        stop_id = debugger.get("stopId")
+        if not stop_id or debugger.get("state") != "stopped":
+            raise SessionError("DEBUGGER_NOT_STOPPED", "Pause this session before using LLDB.", 3)
+        payload = {"sessionId": session_id, "stopId": stop_id}
         print("Use a disposable Debug process. Native output may contain private data.", file=sys.stderr)
+        if expression:
+            print("An expression can run app code and change state. Never paste untrusted input.", file=sys.stderr)
+            value = validate_local_expression(input("Expression > ").strip())
+            approval = "EVALUATE " + stop_id[:8]
+            if input(f"Run on session {session_id[:8]} at this stop? Type {approval} > ").strip() != approval:
+                raise SessionError("LOCAL_CONSENT_REQUIRED", "Expression cancelled.", 3)
+            return _contact(folder, "_native_lldb", {**payload, "expression": value})
         print("Choose one command from " + ", ".join(sorted(LOCAL_COMMANDS)), file=sys.stderr)
         command = input("LLDB > ").strip()
         if command not in LOCAL_COMMANDS:
             raise invalid("native command")
-        return _contact(folder, "_native_lldb", {"sessionId": session_id, "command": command})
+        return _contact(folder, "_native_lldb", {**payload, "command": command})
     except SessionError as exc:
         return failure(exc)
     except (EOFError, OSError):

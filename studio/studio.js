@@ -45,7 +45,11 @@ async function request(path, args, timeout = 15000, keepalive = false) {
       credentials: "omit", mode: "same-origin", redirect: "error", cache: "no-store", signal: ctrl.signal, keepalive
     });
     const data = await result.json();
-    if (!result.ok || !data.ok) throw new Error(data.error?.message || `本地服务返回 ${result.status}`);
+    if (!result.ok || !data.ok) {
+      const error = new Error(data.error?.message || `本地服务返回 ${result.status}`);
+      error.code = data.error?.code;
+      throw error;
+    }
     return data;
   } catch (error) {
     if (error.name === "AbortError") throw new Error("本地服务响应超时。");
@@ -2402,6 +2406,7 @@ function wire() {
     virtualPencil.open();
   };
   review.wire();
+  reviewInbox.wire();
   click("connection", connect);
   click("lab-end", endMobileLab);
   const labDialog = $("lab-check-dialog");

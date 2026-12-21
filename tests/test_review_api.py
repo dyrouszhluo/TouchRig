@@ -1,6 +1,7 @@
 """Exercise review boundaries via the very same registry as CLI, Studio and MCP."""
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import json
 import os
@@ -127,6 +128,23 @@ class ReviewApiTests(unittest.TestCase):
             with self.assertRaises(review_capture.SessionError):
                 review_capture._coords(invalid)
         self.assertEqual(self.call("freeze", dict(TARGET, allowPreview=False))["error"]["code"], "PREVIEW_FORBIDDEN")
+
+    def test_bounded_wait_returns_references_not_untrusted_reporter_text(self):
+        self.create(False)
+        self.assertFalse(self.call("wait", {"timeoutMs": 0}, profile="core")["matched"])
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(self.call, "wait", {"timeoutMs": 2000}, profile="ios")
+            card = self.create()
+            result = future.result(timeout=4)
+        self.assertTrue(result["matched"])
+        self.assertEqual(result["cards"][0]["cardId"], card["cardId"])
+        self.assertNotIn("untrusted", str(result))
+        self.assertFalse(self.call("wait", {"timeoutMs": 0}, profile="android")["matched"])
+        self.assertFalse(self.call("wait", {"timeoutMs": 0}, profile="delivery").get("ok"))
+        self.assertFalse(self.call("wait", {"timeoutMs": 30001})["ok"])
+        self.assertFalse(self.call("wait", {"timeoutMs": 0}, studio=True)["ok"])
+        self.assertTrue(self.call("claim", dict(card, revision=1, requestId="claim-1"), profile="ios")["ok"])
+        self.assertFalse(self.call("wait", {"timeoutMs": 0})["matched"])
 
     def test_mcp_emits_one_image_separately(self):
         card = self.create()

@@ -16,6 +16,7 @@ from . import acceptance, build, device, provenance, reports
 from .app_exit import Launch, ProcessGone, alive
 from .endpoint import Endpoint
 from .process_control import signal_group
+from .smoke_identity import SmokeIdentity, unknown
 from .ui_checks import CHECK_REASONS, LAYOUT_CHECKS, check_evidence
 from .xcui import INPUT_ACTIONS, XCUIError, XCUISession, validate_input_action
 
@@ -187,7 +188,8 @@ def allow_fallback(steps, driver):
 def timeline_evidence(report):
     """Bind the smoke timeline to the installed build and configured case."""
     return {"startedAt": report["startedAt"], "specDigest": report["acceptance"]["specDigest"],
-            "bundleId": report["inputs"]["bundleId"], "provenance": report["provenance"]}
+            "bundleId": report["inputs"]["bundleId"], "provenance": report["provenance"],
+            **{key: report[key] for key in ("testIdentity", "screenProof") if key in report}}
 
 
 def _check_cancelled(cancelled):
@@ -342,6 +344,8 @@ def execute(project, scenario, variant, work, cancelled, progress):
         report["acceptance"] = acceptance.smoke_spec(project, app_config, steps, driver, fallback)
         report["inputs"] = reports.redact({**app_config, "allowScreenshot": allow_screenshot,
                                             "variant": variant})
+        if steps:
+            report["testIdentity"] = {"version": 1, "before": unknown(), "after": unknown(), "restarts": []}
         event("building")
         before = provenance.tree_digest(project, source=True, cancelled=cancelled)
         _check_cancelled(cancelled)
@@ -367,12 +371,15 @@ def execute(project, scenario, variant, work, cancelled, progress):
             dylibs = [bridge]
         event("booting")
         simulator = device.Device(work, cancelled)
-        with simulator, ExitStack() as drivers:
+        with simulator, ExitStack() as drivers, ExitStack() as runtime:
             report["provenance"] = provenance.measure(project, app, simulator, before, variant, cancelled)
             _check_cancelled(cancelled)
             event("installing")
             documents = simulator.install(app, bundle)
             report["inputs"]["bundleId"] = bundle
+            identity = SmokeIdentity(project, bundle) if steps else None
+            if identity is not None:
+                runtime.callback(identity.close)
             if any(action == "coldRestart" for action, _ in steps):
                 original_container = documents.parent.resolve(strict=True)
                 original_identity = original_container.stat()
@@ -386,16 +393,21 @@ def execute(project, scenario, variant, work, cancelled, progress):
 
             def start_launch(previous_pid=None):
                 launched = time.time()
-                pid = simulator.launch(bundle, env, dylibs)
+                runtime_env = identity.start() if identity is not None else {}
+                pid = simulator.launch(bundle, {**env, **runtime_env}, dylibs)
                 if type(pid) is not int or pid <= 1:
                     raise SmokeFailure("target_pid_changed", "Could not verify the launched app process", 4)
                 if pid == previous_pid:
                     raise SmokeFailure("target_pid_changed", "The app launch returned the previous process ID", 4)
+                if identity is not None:
+                    identity.bind(pid)
                 return Launch(app, bundle, simulator.udid, launched, pid)
 
             event("launching")
             launch = start_launch()
             guarded = launch.guard(cancelled, lambda: step)
+            if identity is not None:
+                runtime.callback(lambda: report["testIdentity"].update(after=identity.sample(guarded)))
             _check_cancelled(guarded)
             drivers.callback(lambda: _check_cancelled(guarded))
 
@@ -424,6 +436,9 @@ def execute(project, scenario, variant, work, cancelled, progress):
                 ui.wait(lambda visible: True)
             _check_cancelled(guarded)
             record_assertion("foreground UI", True, "Received a foreground app snapshot")
+            if identity is not None:
+                report["testIdentity"]["before"] = identity.sample(guarded)
+                _check_cancelled(guarded)
             for step, (action, operand) in enumerate(steps, 1):
                 event(action)
                 arguments = {}
@@ -445,6 +460,8 @@ def execute(project, scenario, variant, work, cancelled, progress):
                 if action == "coldRestart":
                     _check_cancelled(guarded)
                     previous_pid = launch.pid
+                    if identity is not None:
+                        identity.close()
                     simulator.terminate(bundle, strict=True)
                     guarded = cancelled
                     _wait_for_exit(previous_pid, cancelled)
@@ -465,6 +482,10 @@ def execute(project, scenario, variant, work, cancelled, progress):
                     record_assertion(f"step {step} {action}", True, "Received UI from a new app process",
                                      details={"previousProcessExited": True, "distinctProcess": True,
                                               "sameDataContainer": True})
+                    if identity is not None:
+                        sample = identity.sample(guarded)
+                        report["testIdentity"]["restarts"].append({"step": step, "identity": sample})
+                        _check_cancelled(guarded)
                     continue
 
                 if action in LAYOUT_CHECKS:
@@ -510,7 +531,10 @@ def execute(project, scenario, variant, work, cancelled, progress):
             if allow_screenshot:
                 event("screenshot")
                 capture = work / "smoke.png"
+                screen_before = identity.cursor() if identity else None
                 simulator.screenshot(capture)
+                if screen_before and identity.cursor() == screen_before and capture.stat().st_size <= 16 << 20:
+                    report["screenProof"] = {**screen_before, "digest": sha256(capture.read_bytes()).hexdigest()}
                 artifacts.mkdir(exist_ok=True)
                 capture.replace(artifacts / capture.name)
         _check_cancelled(cancelled)

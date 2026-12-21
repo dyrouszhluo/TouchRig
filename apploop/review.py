@@ -46,9 +46,26 @@ TOOLS = [
          {"cardId": ID, "variant": {"type": "string", "pattern": "^(marked|original|verification-[1-9][0-9]{0,15})$"},
           "allowPreview": PREVIEW}, ("cardId", "allowPreview")),
 ]
-# Changes to a reporter's unpublished drafts belong to the local Studio.
+NOTE = {"type": "string", "maxLength": 500, "format": "multiline"}
+TOOLS.extend([
+    tool("review_wait", "Wait for a submitted or reopened card in this project. Returns only safe references. "
+         "A pending card remains visible until claimed. Never acknowledges or confirms the issue.",
+         {"timeoutMs": {"type": "integer", "minimum": 0, "maximum": 30000}}),
+    tool("review_claim", "Claim a pending local review card at its current revision. Read it with review_show first.",
+         {**CHANGE, "assignee": {"type": "string", "minLength": 1, "maxLength": 80}}, tuple(CHANGE)),
+    tool("review_baseline", "Bind a failed run on the original source before editing. Keep the same test case.",
+         {**CHANGE, "runId": ID, "scenario": SCENARIO}, (*CHANGE, "runId")),
+    tool("review_verify", "Attach a linked fresh rerun or a new frame after replaying a manual case. "
+         "Only a human can confirm. Supply allowPreview=true for private verification images.",
+         {**CHANGE, "runId": ID, "frameId": ID, "note": NOTE, "allowPreview": PREVIEW}, (*CHANGE, "note")),
+])
+# Final approval and unpublished drafts are local Studio actions only.
 LOCAL = [tool("review_" + name, "Manage a local draft.", CHANGE, tuple(CHANGE)) for name in ("submit", "discard")]
-STUDIO = {item["name"].removeprefix("apploop_"): item["inputSchema"] for item in TOOLS + LOCAL}
+LOCAL.extend(tool("review_" + name, "Record the local reporter's decision.", {**CHANGE, "note": NOTE},
+                  tuple(CHANGE)) for name in ("confirm", "reopen"))
+STUDIO = {item["name"].removeprefix("apploop_"): item["inputSchema"] for item in TOOLS + LOCAL
+          if item["name"] not in {"apploop_review_wait", "apploop_review_claim",
+                                  "apploop_review_baseline", "apploop_review_verify"}}
 
 
 def summary(card, *, include_text=False):
@@ -68,6 +85,19 @@ def inbox(home, profile):
     rows = Store(home).cards(states=["pending", "working", "needsEvidence", "recheck"], limit=51,
                              platform=profile if profile in ("ios", "android") else None)
     return [summary(row) for row in rows[:50]], len(rows) > 50
+
+
+def wait_for_pending(store, platform, timeout_ms):
+    """Bounded wait. Leave no database transaction open when sleeping."""
+    start = time.monotonic()
+    deadline = start + timeout_ms / 1000
+    while True:
+        rows = store.cards(states=["pending"], limit=21, platform=platform)
+        now = time.monotonic()
+        if rows or now >= deadline:
+            return {"matched": bool(rows), "cards": [summary(row) for row in rows[:20]],
+                    "hasMore": len(rows) > 20, "elapsedMs": int(1000 * (now - start))}
+        time.sleep(min(.25, deadline - now))
 
 
 def _create(project, args, store):
@@ -114,7 +144,10 @@ def _change(name, args, project, home, store, studio):
         entry = {"event": "submitted", "state": "pending", "at": time.time_ns() // 1000000}
         updated = store.update(card["cardId"], args["revision"], {"state": "pending", "history": card["history"] + [entry]})
         return {"card": summary(updated)}
-    raise invalid("operation")
+    from .review_workflow import transition
+    card = _get(store, args, studio)
+    updated = transition(project, store, card, name, args, studio=studio)
+    return {"card": summary(updated)}
 
 
 def _scope(store, platform, name, args):
@@ -122,8 +155,15 @@ def _scope(store, platform, name, args):
         return
     if "cardId" in args and store.get(args["cardId"])["device"]["platform"] != platform:
         raise Fault("REVIEW_NOT_FOUND", "The card is not available in this profile.", 3)
-    if "frameId" in args and store.frame(args["frameId"])[0]["device"]["platform"] != platform:
-        raise Fault("FRAME_NOT_FOUND", "The frame is not available in this profile.", 3)
+    if "frameId" in args:
+        try:
+            frame = store.frame(args["frameId"])[0]
+        except Fault as error:
+            if name == "review_verify" and error.code == "FRAME_NOT_FOUND":
+                return  # The workflow records the missing evidence on the scoped card.
+            raise
+        if frame["device"]["platform"] != platform:
+            raise Fault("FRAME_NOT_FOUND", "The frame is not available in this profile.", 3)
     if name in ("review_freeze", "review_gesture") and (platform == "ios") != ("sessionId" in args):
         raise invalid("target")
 
@@ -140,6 +180,8 @@ def handle(name, args, project, home, *, studio=False, profile="all"):
     if name == "review_release":
         store.release(args["frameId"])
         return {"released": True}
+    if name == "review_wait":
+        return wait_for_pending(store, platform, args.get("timeoutMs", 10000))
     if name == "review_list":
         states = [args["state"]] if "state" in args else list(STATES)
         if not studio and "draft" in states:
@@ -156,8 +198,9 @@ def handle(name, args, project, home, *, studio=False, profile="all"):
         variant = args.get("variant", "marked")
         mime, data = store.image(card["cardId"], variant)
         return {"mimeType": mime, "data": base64.b64encode(data).decode("ascii"), "variant": variant}
-    if not studio and name in ("review_submit", "review_discard"):
+    if not studio and name in ("review_submit", "review_discard", "review_confirm", "review_reopen"):
         raise invalid("operation")
+
     def apply():
         # Persist a bounded rejection as well as success. An interrupted process
         # leaves a claim without a receipt and must never repeat a gesture.

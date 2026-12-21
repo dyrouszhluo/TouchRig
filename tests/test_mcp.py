@@ -2,10 +2,12 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from typing import Any, Dict, List, Tuple
 from unittest.mock import patch
+from uuid import uuid4
 
 from apploop.core import Engine
 
@@ -14,11 +16,13 @@ from apploop.mcp import (
     INVALID_REQUEST,
     METHOD_NOT_FOUND,
     PARSE_ERROR,
+    RESOURCE_NOT_FOUND,
     SERVER_NOT_INITIALIZED,
     SUPPORTED_PROTOCOL_VERSIONS,
     MCPServer,
     serve,
 )
+from apploop.review_store import Store
 
 
 SAMPLE_TOOLS = [
@@ -388,6 +392,150 @@ class TestMCPBuild(unittest.TestCase):
                 response = self.invoke({"path": "A.xcodeproj"})
                 self.assertTrue(response["isError"])
                 self.assertEqual(response["structuredContent"]["exitCode"], status)
+
+
+class TestMCPReviewResources(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.project = Path(temp.name).resolve() / "App"
+        self.project.mkdir()
+        env = patch.dict(os.environ, APPLOOP_HOME=str(self.project.parent / "home"))
+        env.start()
+        self.addCleanup(env.stop)
+        self.engine = Engine(self.project)
+        self.engine.root.mkdir(mode=0o700, parents=True)
+
+    def card(self, *, platform="android", submit=True):
+        image = b"\x89PNG\r\n\x1a\nprivate-pixels"
+        frame_id = Store(self.engine.root).put_frame({
+            "mimeType": "image/png", "unit": "px", "width": 100, "height": 100,
+            "consistency": "verifiedWindow", "truncated": False, "capturedAt": 1,
+            "device": {"platform": platform}, "build": {}, "context": {},
+            "nodes": [{"index": 0, "class": "Button", "bounds": [0, 0, 100, 100],
+                       "hidden": True, "label": "hidden-label", "identifier": "hidden-id"}],
+        }, image)
+        with patch("apploop.review_geometry.annotate", return_value=image):
+            result = self.engine.call("apploop_review_create", {
+                "frameId": frame_id, "requestId": uuid4().hex, "expected": "private-author-note",
+                "selection": {"kind": "point", "points": [{"x": 0.5, "y": 0.5}]},
+                "submit": submit,
+            })
+        self.assertTrue(result["ok"], result)
+        return result["card"]
+
+    def stdio(self, calls, *, profile="core", project=None, version="2025-06-18"):
+        requests = [
+            {"id": 1, "method": "initialize", "params": {
+                "protocolVersion": version, "capabilities": {},
+                "clientInfo": {"name": "resource-test", "version": "1.0"},
+            }},
+            {"method": "notifications/initialized"},
+        ]
+        requests.extend({"id": i, "method": method, "params": params}
+                        for i, (method, params) in enumerate(calls, 2))
+        wire = "".join(json.dumps({"jsonrpc": "2.0", **request}) + "\n" for request in requests)
+        exe = Path(__file__).resolve().parents[1] / "bin" / "apploop"
+        child = subprocess.run([exe, "--project", project or self.project, "mcp", "serve",
+                                "--profile", profile], input=wire, text=True, capture_output=True,
+                               timeout=10, check=True)
+        replies = [json.loads(line) for line in child.stdout.splitlines()]
+        self.assertEqual([reply["id"] for reply in replies], list(range(1, len(calls) + 2)))
+        return replies
+
+    def test_stdio_discovery_and_read_across_negotiated_versions(self):
+        android = self.card()
+        ios = self.card(platform="ios")
+        draft = self.card(submit=False)
+        Store(self.engine.root).update(ios["cardId"], ios["revision"], {"state": "confirmed"})
+        for profile, version, expected_cards in (
+            ("core", "2025-06-18", [ios, android]),
+            ("all", "2025-06-18", [ios, android]),
+            ("ios", "2025-03-26", [ios]),
+            ("android", "2024-11-05", [android]),
+        ):
+            with self.subTest(profile=profile):
+                card = expected_cards[0]
+                params = {"uri": card["ref"]}
+                init, listing, templates, read, show, draft_read = self.stdio([
+                    ("resources/list", {}), ("resources/templates/list", {}),
+                    ("resources/read", params), ("tools/call", {"name": "apploop_review_show",
+                                                               "arguments": {"cardId": card["cardId"]}}),
+                    ("resources/read", {"uri": draft["ref"]}),
+                ], version=version, profile=profile)
+                self.assertEqual(init["result"]["protocolVersion"], version)
+                self.assertEqual(init["result"]["capabilities"]["resources"],
+                                 {"listChanged": False, "subscribe": False})
+                self.assertEqual(listing["result"], {"resources": [{
+                    "uri": item["ref"], "name": f"Review card #{item['number']}",
+                    "description": f"Review phase: {'confirmed' if item is ios else 'pending'}",
+                    "mimeType": "application/json",
+                } for item in expected_cards]})
+                self.assertEqual(templates["result"], {"resourceTemplates": []})
+                contents, = read["result"]["contents"]
+                self.assertEqual(set(contents), {"uri", "mimeType", "text"})
+                self.assertEqual(contents["uri"], card["ref"])
+                self.assertEqual(contents["mimeType"], "application/json")
+                self.assertEqual(json.loads(contents["text"]),
+                                 {"card": show["result"]["structuredContent"]["card"]})
+                self.assertIn("private-author-note", contents["text"])
+                for private in ("hidden-label", "hidden-id", "private-pixels", "iVBORw0KGgo"):
+                    self.assertNotIn(private, contents["text"])
+                self.assertEqual(draft_read["error"]["code"], RESOURCE_NOT_FOUND)
+
+    def test_stdio_pagination_survives_new_cards_and_rejects_invalid_cursors(self):
+        cards = [self.card() for _ in range(51)]
+        _, page = self.stdio([("resources/list", {})])
+        first = page["result"]
+        self.assertEqual([row["uri"] for row in first["resources"]],
+                         [card["ref"] for card in reversed(cards[1:])])
+        cursor = first["nextCursor"]
+        self.assertIsInstance(cursor, str)
+        self.card()
+        invalid_cursors = (1, None, "", "review:0", "review:01", "review:9007199254740992", "review:12\n")
+        _, page, *errors = self.stdio(
+            [("resources/list", {"cursor": cursor})]
+            + [("resources/list", {"cursor": value}) for value in invalid_cursors]
+        )
+        self.assertEqual([row["uri"] for row in page["result"]["resources"]], [cards[0]["ref"]])
+        self.assertNotIn("nextCursor", page["result"])
+        self.assertTrue(all(reply["error"]["code"] == INVALID_PARAMS for reply in errors))
+
+    def test_stdio_does_not_read_outside_resource_or_project_scope(self):
+        card = self.card()
+        uri = card["ref"]
+        invalid_uris = (
+            "file:///etc/passwd", "https://example.invalid/" + card["cardId"], str(self.project),
+            uri + "/image", uri + "?download=1", uri + "#preview", uri + "\n",
+            uri.replace("/review/", "/review/../review/"), uri.replace("review/", "review:80/"),
+            uri.replace("review/", "review/%61"), "touchrig://review/" + "A" * 32,
+            "touchrig://review/" + "a" * 31, "touchrig:///review/" + card["cardId"], 42, None,
+        )
+        _, *errors = self.stdio([("resources/read", {"uri": value}) for value in invalid_uris])
+        self.assertTrue(all(reply["error"]["code"] == INVALID_PARAMS for reply in errors))
+
+        other = self.project.parent / "Another"
+        other.mkdir()
+        for kwargs in ({"project": other}, {"profile": "ios"}):
+            with self.subTest(**kwargs):
+                _, listing, read = self.stdio([("resources/list", {}), ("resources/read", {"uri": uri})], **kwargs)
+                self.assertEqual(listing["result"], {"resources": []})
+                self.assertEqual(read["error"], {"code": RESOURCE_NOT_FOUND, "message": "Review resource not found"})
+
+    def test_stdio_does_not_advertise_or_offer_resources_in_other_profiles(self):
+        card = self.card()
+        for profile in ("runner", "delivery"):
+            with self.subTest(profile=profile):
+                init, tools, *errors = self.stdio([
+                    ("tools/list", {}), ("resources/list", {}),
+                    ("resources/read", {"uri": card["ref"]}), ("resources/templates/list", {}),
+                ], profile=profile)
+                self.assertNotIn("resources", init["result"]["capabilities"])
+                self.assertTrue(all("review_" not in tool["name"] for tool in tools["result"]["tools"]))
+                self.assertTrue(all(reply["error"]["code"] == METHOD_NOT_FOUND for reply in errors))
+        _, *errors = self.stdio([(method, {"uri": card["ref"]})
+                                for method in ("resources/subscribe", "resources/write", "resources/delete")])
+        self.assertTrue(all(reply["error"]["code"] == METHOD_NOT_FOUND for reply in errors))
 
 
 if __name__ == "__main__":

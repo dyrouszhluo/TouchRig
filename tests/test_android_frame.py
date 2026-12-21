@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from apploop.android_frame import freeze, gesture
 from apploop.extension_api import Fault
+from apploop.review_capture import _android_debugger
 
 
 SERIAL = "emulator-5554"
@@ -76,6 +77,25 @@ class AndroidFrameTests(unittest.TestCase):
         patcher = patch("apploop.android_frame.preview", side_effect=self.preview)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def test_review_owner_pid_requires_all_visible_same_package_windows_in_one_process(self):
+        self.assertEqual(freeze(SERIAL, PACKAGE, include_owner_pid=True)["ownerPid"], 2900)
+        panel = window(5, "51f36f", "AppPanel", PACKAGE, "APPLICATION_PANEL", "[0,0][240,300]", "")
+        self.windows = [windows(overlay=panel.replace("2900:u", "2901:u"))] * 4
+        self.hierarchies = [hierarchy(), hierarchy()]
+        self.assertIsNone(freeze(SERIAL, PACKAGE, include_owner_pid=True)["ownerPid"])
+
+    def test_debugger_detached_requires_fresh_matching_bracket_and_window_process(self):
+        sample = {"processInstance": "a" * 32, "debuggerPid": 2900, "debuggerSample": "detached",
+                  "connected": True, "freshness": "fresh"}
+        self.assertEqual(_android_debugger(sample, sample, 2900),
+                         {"state": "detached", "used": False, "nativeCommandUsed": False,
+                          "source": "androidProcessSampling"})
+        for before, after, pid in (({}, sample, 2900), (sample, {}, 2900), (sample, sample, None),
+                                   (sample, sample, 2901), (sample, {**sample, "freshness": "stale"}, 2900),
+                                   (sample, {**sample, "processInstance": "b" * 32}, 2900)):
+            self.assertEqual(_android_debugger(before, after, pid), {"state": "unavailable"})
+        self.assertIs(_android_debugger({**sample, "debuggerSample": "observed"}, sample, 2900)["used"], True)
 
     def adb(self, *args, serial, **_options):
         self.assertEqual(serial, SERIAL)

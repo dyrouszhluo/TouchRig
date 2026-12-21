@@ -21,4 +21,10 @@ The ready marker in private `files/AppLoopRuntime/ready.json` includes `version:
 
 During streaming, snapshots use a bounded queue. If the writer falls behind, older queued snapshots are discarded and their sequence numbers expose the gap. The stream accepts the same registered `inspect`, `perform`, `mock`, and `reset` operations as the mailbox. Streaming mutation IDs are rejected on repeat, including after reconnect. The file mailbox is available to opted-in launches without a stream configuration.
 
+## Debugger evidence for review frames
+
+The opted-in Android bridge samples `Debug.isDebuggerConnected()`, `Debug.waitingForDebugger()`, and the process leader's native `TracerPid` in `/proc/self/status` on a background thread approximately every 250 ms. A detected debugger stays recorded for the process lifetime, including Activity recreation and stream reconnects. A failed native lookup or an interval exceeding 1.5 s leaves the debugger evidence unavailable unless a debugger is later observed. Only the sample state travels over the private stream. The native tracer PID stays in-process.
+
+The host queries this measurement over the authenticated stream before and after capturing a review frame. It requires fresh replies from the same SDK process and a match with the owner PID of the visible app windows sampled during freeze. Older bridges without the capability in their ready marker and captures without a known window owner report unavailable. This sampling can miss attachments between samples, use before the opted-in bridge starts, and tracing confined to other threads. The detached result records the sampled evidence through the frame, and does not attest to ongoing debugger absence.
+
 See `examples/android-lab/README.md` for full build, test, and `adb` integration commands.

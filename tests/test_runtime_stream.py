@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from apploop import runtime_stream
+from apploop.android_stream_worker import AndroidRuntimeStream
 from apploop.runtime_stream import RuntimeStream
 from apploop.session_protocol import SessionError
 
@@ -170,6 +171,29 @@ class RuntimeStreamTests(unittest.TestCase):
         self.assertTrue(missed["gap"])
         app.state(3, "settings")
         self.assertTrue(stream.wait("route", "settings", page["nextCursor"], PROCESS, 1000)["matched"])
+
+    def test_android_debugger_probe_replies_are_correlated_on_the_bound_process(self):
+        with AndroidRuntimeStream(APP, PROCESS, on_state=None) as stream, ThreadPoolExecutor() as pool:
+            stream.bind_pid(PID)
+            client = self.connect(stream)
+            result = pool.submit(stream.review_state, True)
+            probe = client.receive()
+            self.assertEqual(probe["type"], "androidDebuggerProbe")
+            client.send({"type": "androidDebuggerSample", "id": "d" * 32, "state": "detached"})
+            client.send({"type": "androidDebuggerSample", "id": probe["id"], "state": "observed"})
+            review = result.result(2)
+            self.assertEqual(review["debuggerSample"], "observed")
+            self.assertEqual(review["debuggerPid"], PID)
+            self.assertEqual(review["snapshot"]["route"], "home")
+            self.assertNotIn("debuggerSample", stream.status())
+
+    def test_android_never_probes_legacy_or_mismatched_processes(self):
+        for advertised in (None, "a" * 32):
+            with self.subTest(advertised=advertised), AndroidRuntimeStream(APP, advertised, on_state=None) as stream:
+                stream.bind_pid(PID)
+                client = self.connect(stream)
+                self.assertEqual(stream.review_state(False)["debuggerSample"], "unavailable")
+                self.assertFalse(select.select([client.conn], [], [], 0.05)[0])
 
     def test_wrong_identity_pid_credentials_and_replayed_proof_are_rejected(self):
         stream = self.stream()

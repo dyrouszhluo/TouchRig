@@ -33,6 +33,8 @@ private func makeOverlay(_ selection: Selection, width: Int, height: Int, stroke
     let points = selection.points.map { CGPoint(x: $0[0] * CGFloat(width), y: (1 - $0[1]) * CGFloat(height)) }
     let path = CGMutablePath()
     switch selection.kind {
+    case "plain" where points.isEmpty:
+        return path
     case "point" where points.count == 1:
         let center = points[0]
         let radius = stroke * 3

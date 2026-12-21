@@ -188,16 +188,27 @@ class SessionDebugger:
         finally:
             self._gate.release()
 
-    def local(self, command):
+    def local(self, command, *, expression=None, stop_id=None):
         if not self.client or not self.stopped.is_set():
             raise SessionError("DEBUGGER_NOT_STOPPED", "Pause this session before sending an LLDB command.", 3)
-        from .debugger import LOCAL_COMMANDS
-        if type(command) is not str or command not in LOCAL_COMMANDS:
+        from .debugger import LOCAL_COMMANDS, validate_local_expression
+        if expression is not None:
+            validate_local_expression(expression)
+            if command is not None or not stop_id:
+                raise invalid("native debugger expression")
+        elif type(command) is not str or command not in LOCAL_COMMANDS:
             raise invalid("native debugger command")
         with self._gate:
             verify_target(self.owner)
+            state = self.client.status()
+            if state.get("state") != "stopped" or not stop_id or state.get("stopId") != stop_id:
+                raise SessionError("DEBUGGER_STALE_STOP", "The app is no longer at the authorized stop.", 3)
             self.native_used = True
-            self.owner.timeline.event("debugger.native", {"state": "stopped"})
+            # Neither the typed expression nor LLDB output enters the timeline.
+            self.owner.timeline.event("debugger.native", {"stopId": stop_id,
+                                      "operation": "expression" if expression is not None else "inspect"})
+            if expression is not None:
+                return self.client.local_expression(expression, stop_id)
             return self.client.local_command(command)
 
     def close(self):

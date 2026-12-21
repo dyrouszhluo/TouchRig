@@ -144,6 +144,38 @@ class DebugIntegrationTests(unittest.TestCase):
             self.assertEqual(result["error"]["code"], "LOCAL_CONSENT_REQUIRED")
             contact.assert_not_called()
 
+    def test_local_evaluation_is_bound_to_the_stop_and_requires_two_interactive_steps(self):
+        stop = "9" * 32
+        state = {"ok": True, "debugger": {"state": "stopped", "stopId": stop}}
+        with patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
+                patch("apploop.sessions.call", return_value=state), patch("builtins.print"), \
+                patch("apploop.sessions._contact", return_value={"output": "42"}) as contact:
+            with patch("builtins.input", side_effect=["21 * 2", "no"]):
+                refusal = sessions.local_lldb(self.project, SID, True, expression=True)
+            self.assertEqual(refusal["error"]["code"], "LOCAL_CONSENT_REQUIRED")
+            contact.assert_not_called()
+            with patch("builtins.input", side_effect=["21 * 2", "EVALUATE " + stop[:8]]):
+                self.assertEqual(sessions.local_lldb(self.project, SID, True, expression=True)["output"], "42")
+            contact.assert_called_once_with(self.folder, "_native_lldb",
+                                            {"sessionId": SID, "stopId": stop, "expression": "21 * 2"})
+
+    def test_only_native_command_category_and_stop_are_retained(self):
+        stop = "8" * 32
+        owner = Mock()
+        debugger = debug_session.SessionDebugger(owner)
+        debugger.client = Mock()
+        debugger.client.status.return_value = {"state": "stopped", "stopId": stop}
+        debugger.client.local_expression.return_value = {"output": "private-result"}
+        debugger.stopped.set()
+        with patch("apploop.debug_session.verify_target"):
+            with self.assertRaises(SessionError):
+                debugger.local(None, expression="21 * 2", stop_id="2" * 32)
+            debugger.client.local_expression.assert_not_called()
+            output = debugger.local(None, expression="21 * 2", stop_id=stop)
+        self.assertEqual(output["output"], "private-result")
+        owner.timeline.event.assert_called_once_with("debugger.native", {"stopId": stop, "operation": "expression"})
+        self.assertTrue(debugger.status()["nativeCommandUsed"])
+
     def test_target_must_be_process_from_owned_simulator(self):
         import plistlib
         app = self.folder / "work" / "derived" / "Lab.app"

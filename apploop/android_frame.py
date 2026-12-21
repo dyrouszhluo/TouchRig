@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 import re
 from time import time_ns
@@ -21,6 +21,8 @@ _WINDOW = re.compile(r"^  Window #\d+ Window\{([0-9a-f]+) u(\d+) ([^\n]+)\}:$", 
 _FOCUS = re.compile(r"^ +mCurrentFocus=Window\{([0-9a-f]+) u(\d+) [^\n]+\}$", re.MULTILINE)
 _RECT = r"\[(-?\d{1,5}),\s*(-?\d{1,5})\]\[(-?\d{1,5}),\s*(-?\d{1,5})\]"
 _FRAME = re.compile(rf"^    (?:Frames:|mWindowFrames:)[^\n]*?\bframe={_RECT}", re.MULTILINE)
+_SESSION = re.compile(r"^    mDisplayId=[0-9]+\b[^\n]*?\bmSession=Session\{[0-9a-f]+ "
+                      r"([1-9][0-9]{0,8}):[^}\n]+\}", re.MULTILINE)
 _INSET = re.compile(rf"InsetsSource[^\n]*?\b(?:mType|type)=([A-Za-z_]+)[^\n]*?"
                     rf"\b(?:mFrame|frame)={_RECT}")
 _INSET_TYPES = frozenset({"statusbars", "navigationbars", "systemgestures", "mandatorysystemgestures",
@@ -47,6 +49,7 @@ class _Window:
     bounds: tuple | None
     chrome: tuple
     insets: tuple
+    owner_pid: int | None = field(compare=False)
 
 
 def _unverified():
@@ -99,6 +102,7 @@ def _window(serial, package):
     token, user = focus.pop()
     records = _WINDOW.split(windows)
     selected = None
+    app_pids = set()
     other = []
     for window_token, owner_user, title, fields in zip(records[1::4], records[2::4], records[3::4], records[4::4]):
         display_id = re.search(r"^    mDisplayId=(\d+)\b", fields, re.MULTILINE)
@@ -124,14 +128,19 @@ def _window(serial, package):
                 raise _sensitive()
         bounds = _FRAME.search(fields)
         bounds = tuple(map(int, bounds.groups())) if bounds else None
+        session = _SESSION.search(fields)
+        pid = int(session[1]) if session else None
         if window_token == token and owner_user == user:
             if kind[1] not in _APP_WINDOW_TYPES or not re.fullmatch(PACKAGE, owner[1]):
                 raise _unverified()
             if package is not None and owner[1] != package:
                 raise _unverified()
             selected = (owner[1], bounds)
+            app_pids.add((owner[1], pid))
         else:
             other.append((owner_user, owner[1], title, kind[1], bounds, "NOT_TOUCHABLE" in value))
+            if owner_user == user and kind[1] in _APP_WINDOW_TYPES:
+                app_pids.add((owner[1], pid))
     if selected is None:
         raise _unverified()
     app, bounds = selected
@@ -145,7 +154,9 @@ def _window(serial, package):
             chrome.append(rect)
     insets = tuple(dict.fromkeys(tuple(map(int, values)) for kind, *values in _INSET.findall(primary)
                                  if kind.lower() in _INSET_TYPES))
-    return _Window(token, user, app, screen, rotation[1], dpi, bounds, tuple(chrome), insets)
+    pids = {pid for owner, pid in app_pids if owner == app}
+    owner_pid = next(iter(pids)) if len(pids) == 1 else None
+    return _Window(token, user, app, screen, rotation[1], dpi, bounds, tuple(chrome), insets, owner_pid)
 
 
 def _label(attrs, class_name):
@@ -256,24 +267,27 @@ def _check_window(serial, previous):
     return current
 
 
-def freeze(serial, package=None):
+def freeze(serial, package=None, *, include_owner_pid=False):
     """Read one PNG with bounded, independently sampled UI and window evidence."""
     _validate(serial, package, optional=True)
     window = _window(serial, package)
     build = _build(serial, window)
     before, nodes, truncated = _hierarchy(serial, window)
-    _check_window(serial, window)
+    first_pid = _check_window(serial, window).owner_pid
     image = preview(serial)
     captured_at = time_ns() // 1_000_000
-    _check_window(serial, window)
+    image_pid = _check_window(serial, window).owner_pid
     after, _, _ = _hierarchy(serial, window)
-    _check_window(serial, window)
+    last_pid = _check_window(serial, window).owner_pid
     if (image["width"], image["height"]) != window.size:
         raise _unverified()
     verified = bool(before and before == after and nodes)
-    return {"platform": "android", "package": window.package, **image, "unit": "px",
+    frame = {"platform": "android", "package": window.package, **image, "unit": "px",
             "nodes": nodes if verified else [], "truncated": truncated if verified else False,
             "consistency": "verifiedWindow" if verified else "imageOnly", "capturedAt": captured_at, "build": build}
+    if include_owner_pid and window.owner_pid == first_pid == image_pid == last_pid:
+        frame["ownerPid"] = window.owner_pid
+    return frame
 
 
 def _point(args, x_key, y_key, size):

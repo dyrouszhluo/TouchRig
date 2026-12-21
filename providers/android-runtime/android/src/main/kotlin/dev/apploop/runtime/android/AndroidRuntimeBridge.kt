@@ -28,12 +28,14 @@ class AndroidRuntimeBridge private constructor(
     private val directory: File,
     private val appId: String,
     private val runtime: RuntimeKit,
+    private val debuggerEvidence: DebuggerEvidence,
 ) {
     companion object {
         const val EXTRA_APPLOOP_RUNTIME: String = "apploopRuntime"
         const val DIRECTORY_NAME: String = "AppLoopRuntime"
         private const val POLL_INTERVAL_MS: Long = 100L
         private val process by lazy(LazyThreadSafetyMode.NONE) { RuntimeStreamProcess() }
+        private val debuggerEvidence by lazy(LazyThreadSafetyMode.NONE) { DebuggerEvidence() }
         private val completed = HashSet<String>()
         private var pendingResponse: Pair<String, ByteArray>? = null
         private var streamConfiguration: RuntimeStreamConfig? = null
@@ -55,7 +57,7 @@ class AndroidRuntimeBridge private constructor(
             val debuggable = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
             if (!debuggable || !isOptedIn(intent)) return null
             val dir = File(context.applicationContext.filesDir, DIRECTORY_NAME)
-            val bridge = AndroidRuntimeBridge(dir, context.packageName, runtime)
+            val bridge = AndroidRuntimeBridge(dir, context.packageName, runtime, debuggerEvidence)
             bridge.start()
             return bridge
         }
@@ -95,6 +97,8 @@ class AndroidRuntimeBridge private constructor(
             .put("version", RuntimeKit.PROTOCOL_VERSION)
             .put("stream", RuntimeKit.PROTOCOL_VERSION)
             .put("pid", Process.myPid())
+            .put("debuggerProbe", 1)
+            .put("processInstance", process.instance)
             .toString()
             .encodeToByteArray()
         writeAtomic(readyFile, readyBytes)
@@ -176,6 +180,7 @@ class AndroidRuntimeBridge private constructor(
             runtime = runtime,
             json = AndroidRuntimeJson,
             dispatch = { handler.post(it) },
+            probeDebugger = debuggerEvidence::sample,
             onHostClose = {
                 if (streamConfiguration === configuration) {
                     activeBridge?.stream?.close()

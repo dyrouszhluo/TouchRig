@@ -221,7 +221,17 @@ def annotate(image, selection):
     The bundled macOS renderer receives normalized coordinates and bounded
     screenshot bytes over stdin. It never opens a caller-supplied path.
     """
-    kind, points = _selection(selection)
+    return _render(image, *_selection(selection))
+
+
+def comparison_image(image):
+    """Preserve the actual repaired pixels, without drawing over the fix."""
+    if isinstance(image, bytes) and image.startswith(_PNG_SIGNATURE) and len(image) <= _MAX_INPUT:
+        return image
+    return _render(image, "plain", [])
+
+
+def _render(image, kind, points):
     error = Fault("REVIEW_MARKUP_UNAVAILABLE", "Could not render the review selection as PNG.")
     if (not isinstance(image, bytes) or not 0 < len(image) <= _MAX_INPUT
             or not image.startswith((_PNG_SIGNATURE, b"\xff\xd8\xff"))):

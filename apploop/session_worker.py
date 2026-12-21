@@ -453,7 +453,8 @@ class Worker:
                 reply = ios_worker(self, action, args)
             elif action == "_native_lldb" and isinstance(args, dict) and args.get("sessionId") == self.session_id:
                 self.check_app()
-                reply = ok(**self.debugger.local(args.get("command")))
+                reply = ok(**self.debugger.local(args.get("command"), expression=args.get("expression"),
+                                                 stop_id=args.get("stopId")))
                 self.publish()
             else:
                 reply = self.handle(action, args)

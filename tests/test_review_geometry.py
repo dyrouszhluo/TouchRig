@@ -201,6 +201,13 @@ class ReviewMarkupTests(unittest.TestCase):
                            check=True, capture_output=True, timeout=10)
             original = jpeg.read_bytes()
 
+        rebuilt = review_geometry.comparison_image(original)
+        without_marker = _pixels(rebuilt)
+        self.assertEqual((len(without_marker[0]), len(without_marker)), (120, 80))
+        self.assertLess(without_marker[16][90][0], 80)
+        self.assertGreater(without_marker[16][90][2], 130)
+        self.assertNotIn(b"Private metadata", rebuilt)
+        self.assertEqual(review_geometry.comparison_image(rebuilt), rebuilt)
         markup = review_geometry.annotate(original, selection("point", (0.75, 0.20)))
         pixels = _pixels(markup)
         self.assertEqual((len(pixels[0]), len(pixels)), (120, 80))

@@ -242,6 +242,15 @@ class DebuggerTests(unittest.TestCase):
         with self.assertRaises(SessionError):
             self.debugger.local_command("thread info\nscript 7")
         self.assertEqual(self.debugger.local_command("thread info")["output"], "bounded local-only output")
+        active = self.debugger.status()["stopId"]
+        for expression in ("", "\n", "1\nthread list", "a" * 2049, "1" + chr(96)):
+            with self.assertRaises(SessionError):
+                self.debugger.local_expression(expression, active)
+        with self.assertRaises(SessionError) as wrong_stop:
+            self.debugger.local_expression("21 * 2", "1" * 32)
+        self.assertEqual(wrong_stop.exception.code, "DEBUGGER_STALE_STOP")
+        self.assertEqual(self.debugger.local_expression("21 * 2", active)["output"], "bounded local-only output")
+        self.assert_error("UNKNOWN_DEBUGGER_OPERATION", "local_expression")
 
 
 class ReadMessageTests(unittest.TestCase):

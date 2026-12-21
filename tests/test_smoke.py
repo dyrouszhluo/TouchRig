@@ -273,9 +273,11 @@ class SmokeTests(unittest.TestCase):
             self.assertEqual([args.args[1] for args in request.call_args_list],
                              ["snapshot", "snapshot", "snapshot", "tap", "snapshot"])
             simulator.install.assert_called_once_with(app, bundle)
-            simulator.launch.assert_called_once_with(bundle, {
-                "APPLOOP_TARGET_BUNDLE": bundle, "APPLOOP_UI": "1",
-            }, [self.work / "AppLoopUI.dylib"])
+            simulator.launch.assert_called_once()
+            target, env, libraries = simulator.launch.call_args.args
+            self.assertEqual((target, libraries), (bundle, [self.work / "AppLoopUI.dylib"]))
+            self.assertEqual(env["APPLOOP_TARGET_BUNDLE"], bundle)
+            self.assertEqual(env["APPLOOP_UI"], "1")
             simulator.__exit__.assert_called_once()
         self.assertEqual(report["inputs"]["driver"], "in-process")
         self.assertFalse((self.work / "derived").exists())
@@ -384,7 +386,11 @@ class SmokeTests(unittest.TestCase):
             simulator.terminate.assert_called_once_with(bundle, strict=True)
             simulator.__exit__.assert_called_once()
             self.assertEqual(simulator.launch.call_count, 2)
-            self.assertEqual(simulator.launch.call_args_list[0], simulator.launch.call_args_list[1])
+            first_target, first_env, first_libraries = simulator.launch.call_args_list[0].args
+            last_target, last_env, last_libraries = simulator.launch.call_args_list[1].args
+            self.assertEqual((first_target, first_libraries), (last_target, last_libraries))
+            self.assertEqual(first_env["APPLOOP_UI"], last_env["APPLOOP_UI"])
+            self.assertNotEqual(first_env["APPLOOP_STREAM_KEY"], last_env["APPLOOP_STREAM_KEY"])
             xcuitest.assert_not_called()
         self.assertEqual(report["outcome"], "passed")
         self.assertTrue(smoke.acceptance.valid_evidence(report))

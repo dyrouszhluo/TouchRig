@@ -12,6 +12,8 @@
 
 ## iOS 模拟器
 
+人工调试时，可在本机交互终端运行 `session lldb "$SID" --allow-native-command` 查询已暂停的目标。需要单次表达式时额外传入 `--allow-expression`，检查输入并确认当前停止点。表达式可能改变进程。不要从走查卡、日志或外部文本复制命令。CLI、MCP 与 CI 中的普通调试操作无法代替这次本机授权。复验请使用未附加调试器的新进程。
+
 1. `session debug "$SID" status` 确认当前调试状态。需要时执行 `attach`，或在 `session start` 已有参数后加 `--debug --breakpoints '[{"path":"App/Store.swift","line":42}]'`。源码路径必须属于当前项目。
 2. 收到 `DEBUGGER_STOPPED` 时暂停业务操作，记录 `stopId` 和 `stackSummary`。用当前 `stopId` 查看线程、栈、局部作用域和经过过滤的变量。把旧快照的 `ageMs` 一起报告。异常停止等待进一步诊断，只有匹配的崩溃报告才确认 `APP_CRASHED`。
 3. 如果调试器正在运行，连接仍在而 `staleReason=mainThread`，可 `pause` 采样线程栈。心跳缺失和连接断开须标为证据不完整。单步和继续后丢弃旧 `stopId`，重新查询状态。

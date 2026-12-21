@@ -46,6 +46,7 @@
         <button type="button" data-review-mode="operate" aria-pressed="true" title="点按或滑动实时画面"><svg aria-hidden="true"><use href="icons.svg#cursor"></use></svg>操作</button>
         <button type="button" data-review-mode="inspect" aria-pressed="false" title="冻结画面并查看控件"><svg aria-hidden="true"><use href="icons.svg#inspect"></use></svg>检查</button>
         <button type="button" data-review-mode="annotate" aria-pressed="false" title="冻结画面并圈选问题"><svg aria-hidden="true"><use href="icons.svg#lasso"></use></svg>圈选</button>
+        <button id="review-inbox-open" type="button" aria-haspopup="dialog" aria-controls="review-inbox" class="review-inbox-launch"><svg aria-hidden="true"><use href="icons.svg#review-cards"></use></svg>走查卡</button>
       </div>
       <div id="review-shapes" class="review-shapes" role="group" aria-label="选区形状" hidden>
         <button type="button" data-review-shape="point" aria-pressed="false">点选</button>
@@ -128,7 +129,7 @@
         <input id="review-scenario" maxlength="120" autocomplete="off" spellcheck="false" placeholder="填写 Agent 可重跑的场景名">
         <p id="review-draft-note" class="hint" role="status" hidden></p>
         <div class="review-actions">
-          <button id="review-submit" type="submit" class="primary">提交走查卡</button>
+          <button id="review-submit" type="submit" class="primary">加入上下文</button>
           <button id="review-save" type="button" class="secondary">保存草稿</button>
           <button id="review-discard" type="button" class="text-button">丢弃草稿</button>
         </div>
@@ -138,6 +139,7 @@
         <label for="review-card-ref">卡片引用</label>
         <input id="review-card-ref" readonly spellcheck="false">
         <div class="review-actions">
+          <button type="button" id="review-view-card" class="primary" aria-haspopup="dialog" aria-controls="review-inbox">查看卡片</button>
           <button type="button" id="review-copy" class="secondary">复制引用</button>
           <button type="button" id="review-next" class="text-button">新建走查卡</button>
         </div>
@@ -450,6 +452,46 @@
         <button id="vp-session" class="primary" hidden>启动 iPad 模拟器</button>
       </div>
     </aside>
+  </div>
+</dialog>
+<dialog id="review-inbox" aria-labelledby="review-inbox-title">
+  <header class="review-inbox-header">
+    <span class="review-inbox-icon"><svg aria-hidden="true"><use href="icons.svg#review-cards"></use></svg></span>
+    <div class="review-inbox-heading">
+      <h2 id="review-inbox-title">走查卡</h2>
+      <p id="review-inbox-project">本地工作区</p>
+    </div>
+    <button id="review-inbox-close" type="button" class="icon-btn" aria-label="关闭走查卡"><svg aria-hidden="true"><use href="icons.svg#cross"></use></svg></button>
+  </header>
+  <p id="review-inbox-message" class="review-inbox-status" role="status" hidden></p>
+  <div class="review-inbox-body">
+    <section id="review-inbox-list-pane" aria-label="卡片列表">
+      <form id="review-inbox-search" role="search">
+        <label class="review-sr-only" for="review-inbox-query">搜索卡片</label>
+        <input id="review-inbox-query" type="search" maxlength="180" autocomplete="off" placeholder="编号、预期或卡片引用">
+        <button id="review-inbox-find" class="secondary" type="submit" hidden>打开</button>
+      </form>
+      <div class="review-inbox-filters">
+        <label class="review-sr-only" for="review-inbox-filter">筛选状态</label>
+        <select id="review-inbox-filter">
+          <option value="">全部状态</option>
+          <option value="pending">待处理</option>
+          <option value="working">处理中</option>
+          <option value="needsEvidence">待补证</option>
+          <option value="recheck">待复验</option>
+          <option value="confirmed">已确认</option>
+          <option value="draft">草稿</option>
+        </select>
+        <button id="review-inbox-reload" class="icon-btn" type="button" title="刷新卡片" aria-label="刷新卡片"><svg aria-hidden="true"><use href="icons.svg#refresh"></use></svg></button>
+      </div>
+      <p id="review-inbox-list-status" class="review-inbox-status" role="status" hidden></p>
+      <ul id="review-inbox-list" class="review-inbox-list"></ul>
+      <button id="review-inbox-more" class="secondary" type="button" hidden>加载更早的卡片</button>
+    </section>
+    <section id="review-inbox-detail-pane" aria-label="卡片详情">
+      <button id="review-inbox-back" type="button" class="text-button" hidden><svg aria-hidden="true"><use href="icons.svg#chevron"></use></svg>返回卡片列表</button>
+      <div id="review-inbox-content"></div>
+    </section>
   </div>
 </dialog>
 <dialog id="help-dialog">

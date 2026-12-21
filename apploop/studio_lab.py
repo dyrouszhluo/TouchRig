@@ -82,7 +82,7 @@ class MobileLab:
             return (args.get("serial") == self.serial and args.get("leaseId") == self.lease
                     and args.get("package", "dev.apploop.androidlab") == "dev.apploop.androidlab")
         if action in ("review_release", "review_create", "review_list", "review_show", "review_image",
-                      "review_submit", "review_discard"):
+                      "review_submit", "review_discard", "review_confirm", "review_reopen"):
             return True
         if action == "android_timeline":
             return (args.get("serial") == self.serial and args.get("leaseId") == self.lease

@@ -116,6 +116,7 @@ def exercise(debugger, child, events, source_line):
     assert values["learned"] == 21 and values["complete"] is True, values
     assert values["accessToken"] == values["message"] == values["address"] == "<redacted>", values
     assert "thread" in debugger.local_command("thread info")["output"]
+    assert "42" in debugger.local_expression("learned * 2", stop)["output"]
     debugger.invoke("stepIn", {"stopId": stop})
     check_stale(debugger, stop)
     second = event(events, "stopped", stop)

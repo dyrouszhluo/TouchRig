@@ -438,7 +438,7 @@ class Store:
             raise _conflict("Review card revision has changed.")
         return card
 
-    def update(self, card_id, revision, patch, *, evidence=None):
+    def update(self, card_id, revision, patch, *, evidence=None, consume=None):
         if not _valid(_ID, card_id):
             raise _missing_card()
         if not _positive(revision):
@@ -449,6 +449,11 @@ class Store:
         evidence_meta = _image_meta(evidence, png_only=True) if evidence is not None else None
         with self._database(write=True) as db:
             card = self._current(db, card_id, revision)
+            if consume is not None:
+                if evidence_meta is None or not _valid(_ID, consume):
+                    raise _invalid("A frozen verification frame and image must be saved together.")
+                self._frozen(db, consume)
+                db.execute("DELETE FROM frames WHERE id=?", (consume,))
             if "expected" in changes and card["state"] != "draft":
                 raise _conflict("Review expectations can only be edited on a draft.")
             if changes.get("state") == "draft" and card["state"] != "draft":

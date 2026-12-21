@@ -87,6 +87,8 @@ def add_parsers(subparsers):
         elif action == "lldb":
             parser.add_argument("sessionId", metavar="SESSION_ID")
             parser.add_argument("--allow-native-command", action="store_true", required=True)
+            parser.add_argument("--allow-expression", action="store_true",
+                                help="Enter one potentially state-changing expression in the local terminal")
         elif action == "timeline":
             from .trace_tools import OPERATIONS
             parser.add_argument("operation", choices=OPERATIONS)
@@ -164,7 +166,7 @@ def call(engine, args):
     }
     if action == "lldb":
         from .sessions import local_lldb
-        return local_lldb(engine.project, args.sessionId, args.allow_native_command)
+        return local_lldb(engine.project, args.sessionId, args.allow_native_command, expression=args.allow_expression)
     if action == "debug":
         from .debug_session import writes
         options = params.get("params", {})

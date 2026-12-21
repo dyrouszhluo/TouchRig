@@ -472,6 +472,8 @@ class Timeline:
                 fields["code"] = _code(data["code"])
         elif kind == "debugger.stopped":
             fields["reason"] = _choice(data.get("reason"), _STOP_REASONS, "unknown")
+        elif kind == "debugger.native":
+            fields["operation"] = _choice(data.get("operation"), ("inspect", "expression"), "unknown")
         if kind in _DEBUG_EVENTS:
             stop_id = data.get("stopId")
             if _identity(stop_id) or _integer(stop_id):

@@ -9,11 +9,13 @@ bin/apploop --project "$PROJECT" --json project state --profile core
 bin/apploop --project "$PROJECT" --json run report "$FAILED_RUN_ID"
 ```
 
+如有 `reviewInbox`，从[原始走查卡](../skills/apploop/references/reviews.md)确认预期并认领。用 `review baseline` 绑定原始失败后再修改代码。
+
 从 `open` 选择失败的 `runId`。用 `failure.step` 定位场景文件中的动作，编号从 1 开始。断言里还包括第 0 步的前台检查，所以 `failure.assertionIndex` 可能比步骤号大 1。查看 `recent` 中与该次失败关联的复验。`scenarioPassed` 只说明当次场景通过。
 
 例如，执行「下一课」后应看到指定的第二课。如果把目标改成每课都有的题目区域，两个测试可能都报告 `step 11 visible`。引擎会根据实际目标给出不同的 `specDigest`，保留原失败并返回 `SPEC_CHANGED`。业务要求确实需要变更时，请单独评审新条件，在受控策略中更新基线，并记录旧要求的处置。
 
-`apploop_project_state` 的 MCP 参数为 `{}`。可见内容取决于服务端 profile。`core` 仅查看工作区概要与运行，`ios` 还可查看会话，`runner` 只列本地登记的作业引用，`delivery` 列阶段和待核对的操作。观察本地路由无法证明远程作业仍在运行，因此状态为 `unknown`。`reconcile` 只说明有待核对的分发记录。不要为了刷新状态而调用 `delivery_execute`。
+`apploop_project_state` 的 MCP 参数为 `{}`。可见内容取决于服务端 profile。`core` 可查询工作区概要、运行和已提交的走查卡，`ios` 还可查看会话，`runner` 只列本地登记的作业引用，`delivery` 列阶段和待核对的操作。观察本地路由无法证明远程作业仍在运行，因此状态为 `unknown`。`reconcile` 只说明有待核对的分发记录。不要为了刷新状态而调用 `delivery_execute`。
 
 - `scope` 区分 `tool_only`、`sample` 和 `project`。`readiness.develop` 只做静态探测。多目标需要选择，设备就绪仍须单独检查。空目录跑通 `offline-check` 不能算 App 通过。
 - `active`、`open`、`recent` 和各可见来源的列表最多分别展示 20 条。每个来源检查至多 256 个目录项，读取所有状态文件的预算为 8 MiB，单文件最多 1 MiB。`truncated: true` 或 `blockers` 非空时不可据此断言没有其他未结事项。

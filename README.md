@@ -4,45 +4,23 @@
 
 让已有的编码 Agent 构建移动应用、操作设备、复现故障并核对修复。**Skill 提供操作流程，CLI、stdio MCP 和本地 CI 共用一套实现。** 可以直接在终端使用，也可以让 Codex、Claude Code 或其他宿主接手同一项目的运行记录。运行 TouchRig 无需模型密钥。
 
-![AppLoop Studio 同时显示 Android Lab 的登录状态和 iPad Input Lab 的 PencilKit 画布](docs/images/studio-mobile.png)
+## 3.3 · 在画布上指出问题，让 Agent 带着现场修复
 
-图中左侧是开启自动刷新的 Android 35 模拟器，右侧是 iPad 模拟器的实时 App 窗口。笔迹由合成输入写入 PencilKit。两台设备均运行随包样例。[双端画布验收脚本](integration/studio/mobile.md)
+![在西高地课堂的成长记录上框选丢失的学习进度，加入 Agent 上下文](docs/images/review-studio.png)
 
-## 3.2.0-rc.1 · 在画布上直接指出问题
+选「检查」看控件、坐标和层级。用矩形或套索圈选问题，写下预期，点「加入上下文」。同一项目中的编码 Agent 可以通过 Skill、CLI 或 MCP 认领走查卡。在新构建上复测后，提出人对照两张画面，确认或重开。
 
-在 iOS 或 Android 模拟器画面上操作 App，切到「检查」看坐标与层级，或用矩形和套索圈出问题。填写预期并提交后，任意 Agent 在同一项目调用 `project state` 就能找到卡片，按需读取标记图、当时的业务状态和操作历史。
+![同一处记录，修复前重启后显示 0 / 6，修复后显示 1 / 6](docs/images/review-westie.png)
 
-[在自己的 App 上试一次](docs/walkthrough.md) · [让 Agent 接手走查卡](skills/apploop/references/reviews.md)
+[图解架构与复验案例](docs/agent-loop.md) · [开始走查](docs/walkthrough.md) · [用 Skill 接手](skills/apploop/references/reviews.md) · [接入实时状态](docs/runtime-stream.md)
 
-## 3.1.0-rc.1 · 从一次操作查到失败位置
-
-```mermaid
-flowchart LR
-    A[点一次操作] --> B[回看数据和网络变化]
-    B --> C{应用有响应吗}
-    C -->|调试暂停| D[查看线程、栈与变量]
-    C -->|进程退出| E[核对崩溃记录]
-    C -->|主线程无响应| F[检查阻塞位置]
-    D --> G[在新进程重跑原断言]
-    E --> G
-    F --> G
-```
-
-[时间线](docs/timeline.md) 将操作与 [SDK 记录](docs/runtime-traces.md) 放在一起，区分明确关联和时间推测。用 [iOS 模拟器 LLDB](docs/debugger.md) 检查断点、单步和异常，或在 [Android 诊断](docs/android-diagnostics.md) 中检查 Java 异常、原生信号和 ANR。版本分支为 `release/3.1`。
-
-## 3.0.0-rc.1 · 让 Agent 看见 App 的状态变化
-
-在 `release/3.0` 中，iOS 模拟器和 Android 调试包可以主动推送登录态、页面、业务计数、日志和 Mock 命中。画布区分设备在线、应用已连接和数据过期。旧版 Debug SDK 可继续手动读取。
-
-```mermaid
-flowchart LR
-    A[先读状态] --> B[点击或执行已注册动作]
-    B --> C[等待业务条件成立]
-    C --> D[核对页面与数据]
-    C -->|断线或数据缺失| E[重新读取并说明缺口]
-```
-
-从运行中的会话开始，使用 [实时调试指南](docs/runtime-stream.md) 接入应用，或直接运行下方双端演示。上一版代码保存在 `release/2.0`。
+| 版本分支 | 能力 |
+| --- | --- |
+| `release/3.3` | 交接、复测、证据校验、对比和重开 |
+| `release/3.2` | 在画布操作、检查和圈选，生成走查卡 |
+| `release/3.1` | [时间线](docs/timeline.md)、[LLDB](docs/debugger.md)、[Android 崩溃与 ANR](docs/android-diagnostics.md) |
+| `release/3.0` | [RuntimeKit 实时状态](docs/runtime-stream.md)与断线恢复 |
+| `release/2.0` | 3.x 之前的工具链基线 |
 
 ## 先跑一次
 
@@ -78,6 +56,10 @@ bin/apploop --project "$PROJECT" android build --path .
 ```
 
 iOS 仅有一个可发现的工程与 scheme 时可直接运行 `ios-smoke`。需要指定 scheme、操作控件或验证状态时，参考 [iOS 工程接入](docs/07-usage.md)。Android 的 `--path` 是项目内相对目录。构建会执行项目脚本，应用可以访问它配置的服务，请只对可信源码运行。
+
+![Android Lab 与 iPad Input Lab 同时运行，虚拟触控笔写入 PencilKit](docs/images/studio-mobile.png)
+
+[双端画布验收脚本](integration/studio/mobile.md) 使用随包样例与合成笔迹。
 
 ## 接入已有 Agent
 

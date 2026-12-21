@@ -15,7 +15,8 @@ def visible(profile: str, name: str) -> bool:
     if profile == "all":
         return True
     if profile in ("core", "ios", "android") and name.startswith("apploop_review_"):
-        return profile != "core" or name in {"apploop_review_list", "apploop_review_show", "apploop_review_image"}
+        return profile != "core" or name in {"apploop_review_list", "apploop_review_show", "apploop_review_image",
+                                             "apploop_review_wait"}
     if profile == "core":
         return name in _CORE
     if profile == "ios":

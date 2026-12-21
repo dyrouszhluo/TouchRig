@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 from . import __version__
+from .review import STATES
 
 JSONRPC_VERSION = "2.0"
 SUPPORTED_PROTOCOL_VERSIONS: Tuple[str, ...] = (
@@ -25,12 +27,22 @@ _IMAGE_TOOLS = {
     "apploop_session_preview": "image/jpeg",
 }
 
+_REVIEW_LIST = "apploop_review_list"
+_REVIEW_SHOW = "apploop_review_show"
+_REVIEW_URI = "touchrig://review/"
+_REVIEW_ID = re.compile(r"[a-f0-9]{32}")
+_REVIEW_PHASES = tuple(state for state in STATES if state != "draft")
+_REVIEW_PAGE_SIZE = 50
+_REVIEW_CURSOR = re.compile(r"review:([1-9][0-9]{0,15})")
+_JSON_MIME = "application/json"
+
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
 SERVER_NOT_INITIALIZED = -32002
+RESOURCE_NOT_FOUND = -32002
 
 
 def _jsonrpc_result(req_id: Any, result: Any) -> Dict[str, Any]:
@@ -71,8 +83,9 @@ class MCPServer:
         self.initialized = False
         self.client_initialized = False
         self.protocol_version: Optional[str] = None
+        self._review_resources = False
 
-    def _get_tools(self) -> List[Dict[str, Any]]:
+    def _get_tools(self, *, fallback: bool = True) -> List[Dict[str, Any]]:
         if self._explicit_tools is not None:
             return list(self._explicit_tools)
         try:
@@ -81,7 +94,7 @@ class MCPServer:
                 return list(described["tools"])
         except Exception:
             pass
-        return _load_catalog_tools()
+        return _load_catalog_tools() if fallback else []
 
     def _negotiate_version(self, requested: Any) -> str:
         if isinstance(requested, str) and requested in SUPPORTED_PROTOCOL_VERSIONS:
@@ -95,13 +108,19 @@ class MCPServer:
         negotiated = self._negotiate_version(requested)
         self.initialized = True
         self.protocol_version = negotiated
+        tool_names = {
+            tool["name"] for tool in self._get_tools(fallback=False)
+            if isinstance(tool, dict) and isinstance(tool.get("name"), str)
+        }
+        self._review_resources = {_REVIEW_LIST, _REVIEW_SHOW} <= tool_names
+        capabilities = {"tools": {"listChanged": False}}
+        if self._review_resources:
+            capabilities["resources"] = {"subscribe": False, "listChanged": False}
         return _jsonrpc_result(
             req_id,
             {
                 "protocolVersion": negotiated,
-                "capabilities": {
-                    "tools": {"listChanged": False},
-                },
+                "capabilities": capabilities,
                 "serverInfo": dict(SERVER_INFO),
             },
         )
@@ -164,6 +183,72 @@ class MCPServer:
             "isError": is_error,
         })
 
+    def _review_query(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            result = self._engine.call(name, arguments)
+        except Exception:
+            return {}
+        return result if isinstance(result, dict) else {}
+
+    def _handle_resources_list(self, req_id: Any, params: Any) -> Dict[str, Any]:
+        if params is not None and not isinstance(params, dict):
+            return _jsonrpc_error(req_id, INVALID_PARAMS, "params must be an object")
+        arguments = {"limit": _REVIEW_PAGE_SIZE}
+        if params and "cursor" in params:
+            cursor = params["cursor"]
+            match = _REVIEW_CURSOR.fullmatch(cursor) if isinstance(cursor, str) else None
+            if match is None or int(match[1]) > (1 << 53) - 1:
+                return _jsonrpc_error(req_id, INVALID_PARAMS, "Invalid resource cursor")
+            arguments["before"] = int(match[1])
+
+        payload = self._review_query(_REVIEW_LIST, arguments)
+        cards = payload.get("cards")
+        if payload.get("error") or payload.get("ok") is False or not isinstance(cards, list):
+            return _jsonrpc_error(req_id, INTERNAL_ERROR, "Review resources are unavailable")
+        resources = []
+        for card in cards:
+            # Only publish protocol-validated fields. Review summaries also contain author text.
+            if not isinstance(card, dict):
+                return _jsonrpc_error(req_id, INTERNAL_ERROR, "Review resources are unavailable")
+            card_id, number, phase = card.get("cardId"), card.get("number"), card.get("state")
+            if (not isinstance(card_id, str) or not _REVIEW_ID.fullmatch(card_id)
+                    or type(number) is not int or not 0 < number <= (1 << 53) - 1
+                    or phase not in _REVIEW_PHASES):
+                return _jsonrpc_error(req_id, INTERNAL_ERROR, "Review resources are unavailable")
+            resources.append({
+                "uri": _REVIEW_URI + card_id,
+                "name": f"Review card #{number}",
+                "description": f"Review phase: {phase}",
+                "mimeType": _JSON_MIME,
+            })
+        result: Dict[str, Any] = {"resources": resources}
+        if resources and payload.get("hasMore"):
+            result["nextCursor"] = f"review:{number}"
+        return _jsonrpc_result(req_id, result)
+
+    def _handle_resources_read(self, req_id: Any, params: Any) -> Dict[str, Any]:
+        uri = params.get("uri") if isinstance(params, dict) else None
+        if not isinstance(uri, str) or not uri.startswith(_REVIEW_URI):
+            return _jsonrpc_error(req_id, INVALID_PARAMS, "Invalid review resource URI")
+        card_id = uri[len(_REVIEW_URI):]
+        if not _REVIEW_ID.fullmatch(card_id):
+            return _jsonrpc_error(req_id, INVALID_PARAMS, "Invalid review resource URI")
+
+        payload = self._review_query(_REVIEW_SHOW, {"cardId": card_id})
+        error = payload.get("error")
+        card = payload.get("card")
+        if (isinstance(error, dict) and error.get("code") == "REVIEW_NOT_FOUND"
+                or isinstance(card, dict) and card.get("state") == "draft"):
+            return _jsonrpc_error(req_id, RESOURCE_NOT_FOUND, "Review resource not found")
+        if (error or payload.get("ok") is False or not isinstance(card, dict)
+                or card.get("cardId") != card_id or card.get("state") not in _REVIEW_PHASES):
+            return _jsonrpc_error(req_id, INTERNAL_ERROR, "Review resource is unavailable")
+        return _jsonrpc_result(req_id, {"contents": [{
+            "uri": uri,
+            "mimeType": _JSON_MIME,
+            "text": json.dumps({"card": card}, ensure_ascii=True),
+        }]})
+
     def _handle_single(self, msg: Any) -> Optional[Dict[str, Any]]:
         if not isinstance(msg, dict):
             return _jsonrpc_error(None, INVALID_REQUEST, "Request must be a JSON object")
@@ -211,6 +296,18 @@ class MCPServer:
 
         if method == "tools/call":
             return self._handle_tools_call(req_id, params)
+
+        if self._review_resources:
+            if method == "resources/list":
+                return self._handle_resources_list(req_id, params)
+            if method == "resources/read":
+                return self._handle_resources_read(req_id, params)
+            if method == "resources/templates/list":
+                if params is not None and not isinstance(params, dict):
+                    return _jsonrpc_error(req_id, INVALID_PARAMS, "params must be an object")
+                if params and "cursor" in params:
+                    return _jsonrpc_error(req_id, INVALID_PARAMS, "Invalid resource cursor")
+                return _jsonrpc_result(req_id, {"resourceTemplates": []})
 
         return _jsonrpc_error(req_id, METHOD_NOT_FOUND, f"Method not found: {method}")
 

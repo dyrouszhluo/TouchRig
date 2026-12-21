@@ -119,6 +119,18 @@ def _ios(project, action, args):
     return result
 
 
+def _android_debugger(before, after, owner_pid):
+    if "observed" in (before.get("debuggerSample"), after.get("debuggerSample")):
+        return {"state": "observed", "used": True, "source": "androidProcessSampling"}
+    if (type(owner_pid) is int and before.get("debuggerPid") == after.get("debuggerPid") == owner_pid
+            and before.get("processInstance") and before["processInstance"] == after.get("processInstance")
+            and all(sample.get("freshness") == "fresh" and sample.get("connected") is True
+                    and sample.get("debuggerSample") == "detached" for sample in (before, after))):
+        return {"state": "detached", "used": False, "nativeCommandUsed": False,
+                "source": "androidProcessSampling"}
+    return {"state": "unavailable"}
+
+
 def _android(home, action, args):
     from . import android_frame
     from .android import _target
@@ -153,14 +165,19 @@ def _android(home, action, args):
                 pass
             return {}
 
-        before = read("read", {"operation": "status"})
-        frame = android_frame.freeze(serial, package)
-        after = read("read", {"operation": "snapshot"})
+        def review_state(snapshot):
+            return read("review_state", {"snapshot": snapshot}) or read(
+                "read", {"operation": "snapshot" if snapshot else "status"})
+
+        before = review_state(False)
+        frame = android_frame.freeze(serial, package, include_owner_pid=True)
+        after = review_state(True)
         evidence = read("review_timeline", {}) or {"gap": True, "events": []}
         evidence.pop("expiresAt", None)
         device = {"platform": "android", "serial": serial, "package": package, "leaseId": lease_id,
                   "model": leases._load(lease_id).get("avd")}
-        frame.update(device=device, context=context(home, before, after, evidence), step=evidence.get("step"))
+        debugger = _android_debugger(before, after, frame.pop("ownerPid", None))
+        frame.update(device=device, context=context(home, before, after, evidence, debugger), step=evidence.get("step"))
         return {"frame": frame}
 
 

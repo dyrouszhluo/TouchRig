@@ -70,7 +70,10 @@ def _opted_in(serial, package):
                 and all(type(ready.get(k)) is int and ready[k] == 1 for k in ("version", "stream"))):
             pid = _app_pid(serial, package)
             if pid == ready["pid"]:
-                return pid
+                instance = ready.get("processInstance")
+                supported = (type(ready.get("debuggerProbe")) is int and ready["debuggerProbe"] == 1
+                             and isinstance(instance, str) and SESSION_ID.fullmatch(instance))
+                return pid, instance if supported else None
         time.sleep(.15)
     raise _unavailable()
 
@@ -105,6 +108,66 @@ def _map(folder, serial, port, package):
             _atomic_json(folder / ".mapping", {"devicePort": device_port, "hostPort": port, "package": package})
             return device_port
     raise Fault("ANDROID_REVERSE_FAILED", "Could not allocate a private ADB reverse route.", 3)
+
+
+class AndroidRuntimeStream(RuntimeStream):
+    """Review-only probe for the matching opted-in Android stream process."""
+
+    def __init__(self, package, probe_instance, *, on_state):
+        super().__init__("android", package, on_state=on_state)
+        self.probe_instance = probe_instance
+        self._debugger_probe = None
+        self._debugger_state = None
+
+    def _receive(self, peer, packet):
+        if packet.get("type") != "androidDebuggerSample":
+            return super()._receive(peer, packet)
+        if (packet.keys() != {"type", "id", "state"}
+                or not isinstance(packet["id"], str) or not SESSION_ID.fullmatch(packet["id"])
+                or packet["state"] not in ("detached", "observed", "unavailable")):
+            raise ValueError
+        with self._changed:
+            if self._peer is peer and self._debugger_probe == packet["id"]:
+                self._debugger_state = packet["state"]
+                self._changed.notify_all()
+
+    def review_state(self, include_snapshot):
+        state = self.status()
+        sample = "unavailable"
+        # Serialize probes separately from the snapshot RPCs. A concurrent review
+        # can still freeze a frame with unknown debugger evidence.
+        with self._changed:
+            peer = self._peer
+            if (self.probe_instance is None or self.probe_instance != self._instance
+                    or not self._status()["connected"] or self._debugger_probe is not None):
+                peer = None
+            else:
+                identity = secrets.token_hex(16)
+                self._debugger_probe = identity
+                self._debugger_state = None
+        if peer is not None:
+            try:
+                if peer.writes.acquire(blocking=False):
+                    try:
+                        packet = {"type": "androidDebuggerProbe", "id": identity}
+                        peer.conn.sendall(json.dumps(packet).encode() + b"\n")
+                    finally:
+                        peer.writes.release()
+                    with self._changed:
+                        self._changed.wait_for(lambda: self._debugger_state is not None or self._peer is not peer, .75)
+                        if self._peer is peer and self._debugger_state is not None:
+                            sample = self._debugger_state
+            except OSError:
+                pass
+            finally:
+                with self._changed:
+                    self._debugger_probe = self._debugger_state = None
+
+        with self._changed:
+            status = self.snapshot() if include_snapshot else self.status()
+            if self._peer is not peer or state["processInstance"] != status["processInstance"]:
+                sample = "unavailable"
+            return {**status, "debuggerSample": sample, "debuggerPid": self._pid}
 
 
 class Worker:
@@ -150,6 +213,10 @@ class Worker:
             return {"connected": False}
         if action == "read":
             return query(stream, args)
+        if action == "review_state":
+            if args.keys() != {"snapshot"} or type(args["snapshot"]) is not bool:
+                raise invalid("snapshot")
+            return stream.review_state(args["snapshot"])
         if action == "review_timeline":
             return self.timeline.review()
         if action == "timeline":
@@ -183,9 +250,9 @@ class Worker:
             self._last, self._updated = summary, time.monotonic()
 
     def run(self, parent):
-        self.pid = _opted_in(self.serial, self.package)
-        with Timeline(self.folder) as timeline, socket.socket() as control, RuntimeStream(
-                "android", self.package, on_state=timeline.observe) as stream:
+        self.pid, probe_instance = _opted_in(self.serial, self.package)
+        with Timeline(self.folder) as timeline, socket.socket() as control, AndroidRuntimeStream(
+                self.package, probe_instance, on_state=timeline.observe) as stream:
             self.timeline = timeline
             self.timeline.event("lifecycle", {"state": "starting"})
             control.bind(("127.0.0.1", 0))

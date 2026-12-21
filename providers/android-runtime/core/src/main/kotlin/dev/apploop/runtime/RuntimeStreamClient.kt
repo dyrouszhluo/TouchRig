@@ -54,7 +54,7 @@ class RuntimeStreamConfig(val port: Int, private val key: String) {
 
 /** Kept by the platform bridge for the lifetime of the SDK process. */
 class RuntimeStreamProcess {
-    internal val instance = randomId()
+    val instance = randomId()
     internal val sequence = AtomicLong()
     internal val logSequence = AtomicInteger()
     internal val mainTick = AtomicLong()
@@ -85,6 +85,7 @@ class RuntimeStreamClient(
     private val json: RuntimeStreamJson,
     private val dispatch: (Runnable) -> Unit,
     private val onHostClose: () -> Unit = {},
+    private val probeDebugger: (() -> String)? = null,
 ) : Closeable {
     private val lifecycle = ReentrantLock()
 
@@ -191,6 +192,7 @@ class RuntimeStreamClient(
         private val replies = ArrayDeque<ByteArray>()
         private val requestSlots = Semaphore(MAX_PENDING_REQUESTS)
         private var initial: ByteArray? = null
+        private var debuggerReply: ByteArray? = null
 
         @Volatile private var stopped = false
         @Volatile var acceptsStates = false
@@ -204,6 +206,7 @@ class RuntimeStreamClient(
                 stopped = true
                 acceptsStates = false
                 initial = null
+                debuggerReply = null
                 states.clear()
                 replies.clear()
                 ready.signal()
@@ -252,7 +255,8 @@ class RuntimeStreamClient(
                     dispatch(Runnable(onHostClose))
                     return
                 }
-                acceptRequest(frame)
+                if (frame["type"] == "androidDebuggerProbe") acceptDebuggerProbe(frame)
+                else acceptRequest(frame)
             }
         }
 
@@ -332,6 +336,21 @@ class RuntimeStreamClient(
             })
         }
 
+        private fun acceptDebuggerProbe(frame: Map<String, Any?>) {
+            val probe = probeDebugger ?: throw IOException("Debugger probing is unavailable.")
+            val id = RuntimeKit.validRequestId(frame["id"])
+            if (frame.keys != setOf("type", "id") || id == null) {
+                throw IOException("Invalid debugger probe.")
+            }
+            val bytes = encode(mapOf("type" to "androidDebuggerSample", "id" to id, "state" to probe()))
+            lock.withLock {
+                if (stopped) return
+                if (debuggerReply != null) throw IOException("A debugger sample is pending.")
+                debuggerReply = bytes
+                ready.signal()
+            }
+        }
+
         private fun encodeError(id: String, code: String) = encode(
             mapOf("type" to "reply", "id" to id, "ok" to false, "error" to mapOf("code" to code)),
         )
@@ -356,11 +375,14 @@ class RuntimeStreamClient(
                         continue
                     }
                     val (reply, bytes) = lock.withLock {
-                        if (!stopped && replies.isEmpty() && states.isEmpty()) {
+                        if (!stopped && debuggerReply == null && replies.isEmpty() && states.isEmpty()) {
                             ready.awaitNanos(remaining)
                         }
-                        if (replies.isNotEmpty()) true to replies.removeFirst()
-                        else false to states.removeFirstOrNull()
+                        when {
+                            debuggerReply != null -> false to debuggerReply.also { debuggerReply = null }
+                            replies.isNotEmpty() -> true to replies.removeFirst()
+                            else -> false to states.removeFirstOrNull()
+                        }
                     }
                     if (bytes != null) {
                         writeFrame(output, bytes)

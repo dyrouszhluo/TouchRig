@@ -60,8 +60,23 @@ values for recognized scalar types. Strings, pointers, aggregates and
 privacy-related variable names produce `<redacted>`. Debug adapter output,
 native command output, expressions and register/global scopes are outside this
 interface. The worker's separate, authorized local native-command entry point
-can inspect a stopped target with `thread info`, `thread backtrace`,
-`image list` or `process status`.
+offers thread, frame, image, breakpoint, disassembly and register inspection.
+
+### One-shot terminal inspection
+
+Run `bin/apploop session lldb "$SID" --allow-native-command` in an interactive
+terminal. Choose one of the displayed inspection commands. An optional
+`--allow-expression` switches to a single LLDB expression that may run code
+inside the disposable test process. Only type an expression you have reviewed.
+Confirm the specific stop shown in the terminal. A resumed process or changed
+stop invalidates the request. Never pass expression contents on the command
+line, in a remote client, or through a card.
+
+The expression and its result remain out of timeline records and request
+receipts. The operation category and stop ID are recorded, and the debug
+session cannot supply clean review evidence. Use a fresh process for acceptance.
+CLI expression entry is absent from MCP, Studio and CI. There is no general
+remote command or shell interpreter.
 
 ## Local verification
 

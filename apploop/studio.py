@@ -68,6 +68,9 @@ def _read_asset(directory: Path, name: str) -> bytes:
 
 
 class _StudioServer(ThreadingHTTPServer):
+    # Chrome can open six connections per origin while restoring a tab.
+    # Keep the stylesheet / script burst out of the TCP listen limit.
+    request_queue_size = 32
     timeout = 0.2
 
     def server_bind(self):

@@ -53,7 +53,19 @@ SIGNAL = re.compile(r"\b(?:SIGABRT|SIGALRM|SIGBUS|SIGFPE|SIGHUP|SIGILL|SIGINT|SI
 MACH_EXCEPTION = re.compile(r"\bEXC_(?:BAD_ACCESS|BAD_INSTRUCTION|ARITHMETIC|BREAKPOINT|CRASH|GUARD|RESOURCE|SOFTWARE)\b")
 REASONS = {"step", "breakpoint", "exception", "pause", "entry", "goto", "function breakpoint",
            "data breakpoint", "instruction breakpoint"}
-LOCAL_COMMANDS = frozenset({"thread info", "thread backtrace", "image list", "process status"})
+LOCAL_COMMANDS = frozenset({
+    "thread info", "thread list", "thread backtrace", "thread backtrace all", "frame info", "frame variable",
+    "breakpoint list", "register read", "disassemble --frame", "source list", "image list", "process status",
+})
+
+
+def validate_local_expression(text):
+    # Never parse this string as a line of LLDB commands. It is the operand
+    # of a single expression in an explicitly authorized, disposable app.
+    if (type(text) is not str or not text.strip() or len(text) > 2048
+            or not text.isprintable() or chr(96) in text):
+        raise invalid("local expression")
+    return text
 
 REQUIRED = {
     "attach": set(), "status": set(), "detach": set(), "pause": set(), "breakpoints": set(),
@@ -665,11 +677,30 @@ class Debugger:
         """Execute a read-only native command after the worker authorizes a local caller."""
         if type(command) is not str or command not in LOCAL_COMMANDS:
             raise SessionError("DEBUGGER_COMMAND_FORBIDDEN", "The native debugger command is not allowed.", 3)
+        return self._local_repl(command, stop_id=None)
+
+    def local_expression(self, expression: str, stop_id: str) -> dict:
+        """Private terminal path, deliberately absent from invoke() and the tool schema."""
+        if type(stop_id) is not str or not STOP_ID.fullmatch(stop_id):
+            raise invalid("stopId")
+        return self._local_repl("expression -- " + validate_local_expression(expression), stop_id)
+
+    def _local_repl(self, command, stop_id):
         with self._operations:
-            state = self.status()
-            self._require_stop(state["stopId"])
-            result = self._request("evaluate", {"expression": "`" + command, "context": "repl"},
-                                   time.monotonic() + REQUEST_TIMEOUT)
+            state = self._require_stop(stop_id if stop_id is not None else self.status()["stopId"])
+            if stop_id is not None:
+                # A side effect can invalidate previous stack and variable references.
+                with self._condition:
+                    self._frames.clear()
+                    self._variables.clear()
+            try:
+                result = self._request("evaluate", {"expression": chr(96) + command, "context": "repl"},
+                                       time.monotonic() + REQUEST_TIMEOUT)
+            except SessionError as exc:
+                if exc.code == "DEBUGGER_TIMEOUT":
+                    self._close_adapter()
+                    self._publish("error", "timeout")
+                raise
             self._require_stop(state["stopId"])
             output = result.get("result")
             return {**state, "output": output[:8192] if type(output) is str else ""}
