@@ -103,6 +103,35 @@ class LaunchTest(unittest.TestCase):
                 self.assertEqual(self.check()["code"], "APP_EXITED")
                 tool.assert_not_called()
 
+    def test_missing_bundle_block_requires_current_build_source_frame(self):
+        del self.record["bundleInfo"]
+        self.write()
+        listing = [f"UUID: {self.uuid} (arm64)"]
+        with patch("apploop.app_exit._tool", side_effect=[listing, ["button (Components.swift:140)"]]):
+            result = self.check()
+        self.assertEqual(result["code"], "APP_CRASHED")
+        self.assertEqual(result["crash"]["frames"], [{"file": "Components.swift", "line": 140}])
+        for answers in ([["UUID: different (arm64)"]], [listing, []], [listing, ["unknown"]]):
+            with self.subTest(answers=answers), patch("apploop.app_exit._tool", side_effect=answers):
+                self.assertEqual(self.check()["code"], "APP_EXITED")
+        for change in ({"pid": 111}, {"bundleInfo": None}, {"bundleInfo": {}},
+                       {"bundleInfo": {"CFBundleIdentifier": "org.other"}},
+                       {"procPath": self.record["procPath"].replace(self.udid, "OTHER")},
+                       {"procLaunch": stamp(self.start - 40)}):
+            with self.subTest(change=change), patch("apploop.app_exit._tool") as tool:
+                self.write(**change)
+                self.assertEqual(self.check()["code"], "APP_EXITED")
+                tool.assert_not_called()
+
+    def test_report_after_slow_first_launch_is_still_checked(self):
+        self.log.unlink()
+        self.record.update(procLaunch=stamp(self.start - 20), captureTime=stamp(self.start - 19))
+        launch = Launch(self.app, self.bundle, self.udid, self.start - 20, 2345)
+        with patch("apploop.app_exit.time.sleep", side_effect=lambda _: self.write()), \
+                patch("apploop.app_exit._tool", return_value=[]):
+            result = launch.diagnose(directory=self.root, ended=time.time() - 15)
+        self.assertEqual(result["code"], "APP_CRASHED")
+
     def test_abnormal_report_or_incomplete_stack_does_not_break_cleanup(self):
         self.write(threads=None)
         self.assertEqual(self.check()["crash"]["symbolication"], "unavailable")

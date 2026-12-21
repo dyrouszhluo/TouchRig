@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import secrets
 import signal
+from socketserver import TCPServer
 import stat
 import sys
 import threading
@@ -64,6 +65,12 @@ def _read_asset(directory: Path, name: str) -> bytes:
 
 class _StudioServer(ThreadingHTTPServer):
     timeout = 0.2
+
+    def server_bind(self):
+        # This service only listens on numeric loopback. HTTPServer's
+        # reverse DNS lookup can stall startup on an offline or hosted Mac.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def __init__(self, engine: Engine, port: int, assets: Path):
         self.engine = engine

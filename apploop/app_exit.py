@@ -20,7 +20,7 @@ import uuid
 from .reports import redact
 
 # CrashReporter writes asynchronously, sometimes several seconds after process loss.
-_REPORT_WAIT = 12.0
+_REPORT_WAIT = 20.0
 _TOOL_WAIT = 3.0
 _MAX_REPORT = 16 * 1024 * 1024
 _SIGNALS = {"SIGABRT", "SIGBUS", "SIGFPE", "SIGILL", "SIGSEGV", "SIGTRAP", "SIGSYS"}
@@ -133,8 +133,11 @@ class Launch:
         if not report or report.get("procName") != executable or report.get("pid") != self.pid:
             return False
         path = Path(report["procPath"])
-        return (report["bundleInfo"]["CFBundleIdentifier"] == self.bundle
-                and path.name == executable and path.parent.name == self.app.name
+        # CrashReporter sometimes omits the entire bundleInfo block on a
+        # startup crash. Never excuse a conflicting or malformed identifier.
+        if "bundleInfo" in report and report["bundleInfo"]["CFBundleIdentifier"] != self.bundle:
+            return False
+        return (path.name == executable and path.parent.name == self.app.name
                 and self.udid.lower() == path.parts[path.parts.index("Devices") + 1].lower()
                 and self.started - 1 <= _instant(report["procLaunch"]) <= _instant(report["captureTime"]) <= ended + 1
                 and report["exception"]["signal"] in _SIGNALS)
@@ -181,8 +184,13 @@ class Launch:
                         continue
                     seen.add(stamp)
                     report = _load(path, self.started - 1)
-                    if self._matches(report, executable, ended):
-                        return self._record(report, executable)
+                    if not self._matches(report, executable, ended):
+                        continue
+                    crash = self._record(report, executable)
+                    # Without bundle metadata, require a concrete app frame
+                    # from this build's dSYM (path, image UUID and CPU slice).
+                    if "bundleInfo" in report or crash["symbolication"] == "matched":
+                        return crash
                 except (OSError, ValueError, TypeError, IndexError, KeyError, AttributeError, OverflowError, RecursionError):
                     continue
             remaining = deadline - time.monotonic()

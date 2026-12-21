@@ -390,6 +390,15 @@ class StudioLaunchTests(unittest.TestCase):
                     self.assertRegex(parts.fragment, r"^token=[0-9a-f]{64}" + ("&pencil=1" if pencil else "") + "$")
                     self.assertEqual(output.getvalue(), "" if browser_result else launch + "\n")
 
+    def test_loopback_startup_is_independent_of_dns(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _fixtures(root / "studio")
+            with patch("socket.getfqdn", side_effect=AssertionError("unexpected DNS lookup")):
+                with studio._StudioServer(Engine(root), 0, root / "studio") as server:
+                    self.assertEqual(server.server_name, "127.0.0.1")
+                    self.assertEqual(server.origin, f"http://127.0.0.1:{server.socket.getsockname()[1]}")
+
     def test_no_open_flushes_usable_url_and_signals_close_listener(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -265,7 +265,7 @@ func decodeQRFromBGRA(path: String, width: Int, height: Int) throws -> [String] 
 
     // Fallback to CoreImage CIDetector if Vision fails (e.g. restricted headless sandbox)
     let ciImage = CIImage(cvPixelBuffer: pb)
-    let ciCtx = CIContext(options: [.cacheIntermediates: false])
+    let ciCtx = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
     if let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: ciCtx, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]) {
         let features = detector.features(in: ciImage)
         return features.compactMap { ($0 as? CIQRCodeFeature)?.messageString }
@@ -538,11 +538,18 @@ struct AppLoopMediaCLI {
                 let input = try parsed.required("--input")
                 let width = parsed.int("--width", default: defaultWidth)
                 let height = parsed.int("--height", default: defaultHeight)
-                let codes = try decodeQRFromBGRA(path: input, width: width, height: height)
-                let payload = try JSONSerialization.data(withJSONObject: ["codes": codes], options: [])
-                if let str = String(data: payload, encoding: .utf8) {
-                    print(str)
+                // Reserve the JSON channel before Vision or Core Image starts.
+                // Some headless graphics drivers write diagnostics to stdout.
+                let channel = dup(STDOUT_FILENO)
+                guard channel >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+                let output = FileHandle(fileDescriptor: channel, closeOnDealloc: true)
+                guard dup2(STDERR_FILENO, STDOUT_FILENO) >= 0 else {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
                 }
+                let codes = try decodeQRFromBGRA(path: input, width: width, height: height)
+                var payload = try JSONSerialization.data(withJSONObject: ["codes": codes], options: [])
+                payload.append(0x0a)
+                try output.write(contentsOf: payload)
 
             case "live":
                 let output = try parsed.required("--output")
