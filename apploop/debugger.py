@@ -13,6 +13,7 @@ import time
 import uuid
 from pathlib import Path
 
+from .darwin_process import _BsdInfo
 from .debug_dap import Adapter, timeout_error
 from .session_protocol import SessionError, invalid
 
@@ -160,20 +161,6 @@ def _variable(record):
             if math.isfinite(number):
                 value = number
     return {"name": name, "type": type_name, "value": value, "variablesReference": 0}
-
-
-class _BsdInfo(ctypes.Structure):
-    # Darwin's proc_bsdinfo from the SDK sys/proc_info.h.
-    _fields_ = [
-        ("flags", ctypes.c_uint32), ("status", ctypes.c_uint32), ("xstatus", ctypes.c_uint32),
-        ("pid", ctypes.c_uint32), ("ppid", ctypes.c_uint32), ("uid", ctypes.c_uint32),
-        ("gid", ctypes.c_uint32), ("ruid", ctypes.c_uint32), ("rgid", ctypes.c_uint32),
-        ("svuid", ctypes.c_uint32), ("svgid", ctypes.c_uint32), ("reserved", ctypes.c_uint32),
-        ("comm", ctypes.c_char * 16), ("name", ctypes.c_char * 32),
-        ("nfiles", ctypes.c_uint32), ("pgid", ctypes.c_uint32), ("pjobc", ctypes.c_uint32),
-        ("terminal", ctypes.c_uint32), ("terminal_pgid", ctypes.c_uint32), ("nice", ctypes.c_int32),
-        ("start_seconds", ctypes.c_uint64), ("start_micros", ctypes.c_uint64),
-    ]
 
 
 def _identity(pid, executable):

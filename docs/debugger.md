@@ -9,6 +9,13 @@ The worker owns app launch and cleanup. For an iOS simulator launch with
 and installs the initial breakpoints before resuming. Use `stopOnEntry: true`
 to inspect the initial stop.
 
+A breakpoint or a suspended app still counts as a live process. After an
+exception, detach LLDB to let the simulator finish handling the fault. The
+worker checks for exit even while macOS retains the terminated process in
+the process table. A matching crash report yields `APP_CRASHED`. An exit
+without a matching report yields `APP_EXITED`. The timeline retains the
+[original stop and the events preceding it](timeline.md).
+
 ## CLI and MCP
 
 ```sh

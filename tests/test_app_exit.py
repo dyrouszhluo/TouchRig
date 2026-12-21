@@ -1,15 +1,18 @@
-"""Crash attribution must require a matching incident for this specific launch."""
+"""Check app liveness and attribute crashes only to the matching launch."""
 import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
 import plistlib
+import signal
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from unittest.mock import Mock, patch
 
-from apploop.app_exit import Launch, ProcessGone
+from apploop.app_exit import Launch, ProcessGone, alive
 from apploop.reports import junit
 from apploop.session_worker import Worker
 from apploop.session_protocol import SessionError
@@ -179,6 +182,47 @@ class LaunchTest(unittest.TestCase):
                 self.launch.guard(lambda: False, lambda: 7)()
         self.assertEqual(failure.exception.step, 7)
         probe.assert_called_once_with(2345, 0)
+
+    def test_unavailable_or_partial_process_info_preserves_liveness_probe(self):
+        for probe in (None, Mock(return_value=1), Mock(side_effect=OSError)):
+            with self.subTest(probe=probe), patch("apploop.darwin_process._proc_pidinfo", return_value=probe):
+                self.assertTrue(alive(os.getpid()))
+                with patch("apploop.app_exit.os.kill", side_effect=ProcessLookupError):
+                    self.assertFalse(alive(os.getpid()))
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS process liveness")
+    def test_stopped_child_is_alive_until_it_exits_even_if_unreaped(self):
+        child = subprocess.Popen(["/bin/sleep", "60"])
+        self.addCleanup(child.wait, timeout=5)
+        self.addCleanup(child.kill)
+        launch = Launch(self.app, self.bundle, self.udid, self.start, child.pid)
+        guard = launch.guard(lambda: False, lambda: 7)
+
+        os.kill(child.pid, signal.SIGSTOP)
+        _, status = os.waitpid(child.pid, os.WUNTRACED)
+        self.assertTrue(os.WIFSTOPPED(status))
+        self.assertEqual(os.WSTOPSIG(status), signal.SIGSTOP)
+        self.assertTrue(alive(child.pid))
+        self.assertFalse(guard())
+
+        os.kill(child.pid, signal.SIGKILL)
+        # Inspect the state without waiting on the child, which would reap it.
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            state = subprocess.check_output(["/bin/ps", "-p", str(child.pid), "-o", "state="],
+                                            text=True, timeout=5).strip()
+            if state.startswith("Z"):
+                break
+        else:
+            self.fail("Child did not become a zombie after SIGKILL")
+        os.kill(child.pid, 0)
+
+        with self.subTest(check="alive"):
+            self.assertFalse(alive(child.pid))
+        with self.subTest(check="guard"):
+            with self.assertRaises(ProcessGone) as failure:
+                guard()
+            self.assertEqual(failure.exception.step, 7)
 
     def test_session_control_and_terminal_status_share_one_diagnosis(self):
         worker = Worker.__new__(Worker)
