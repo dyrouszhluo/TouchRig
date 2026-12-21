@@ -78,29 +78,86 @@ static ALLiveCounts counts(ALLiveSource *source, BOOL audio) {
     return result;
 }
 
+static int listenOnLoopback(NSString **port) {
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    assert(listener >= 0);
+    struct sockaddr_in address = {
+        .sin_len = sizeof(address), .sin_family = AF_INET,
+        .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+    };
+    assert(bind(listener, (struct sockaddr *)&address, sizeof(address)) == 0);
+    socklen_t addressLength = sizeof(address);
+    assert(getsockname(listener, (struct sockaddr *)&address, &addressLength) == 0);
+    assert(listen(listener, 4) == 0);
+    *port = [NSString stringWithFormat:@"%u", ntohs(address.sin_port)];
+    return listener;
+}
+
+static void assertInvalidConfiguration(NSDictionary<NSString *, NSString *> *environment) {
+    ALLiveSource *source = [[ALLiveSource alloc] initWithEnvironment:environment];
+    assert(source);
+    ALLiveCounts ignored;
+    NSString *error;
+    [source stateForAudio:YES counts:&ignored error:&error];
+    assert([error isEqual:@"invalid_stream_configuration"]);
+}
+
+static void testEnvironment(NSString *runtimePort) {
+    NSDictionary *runtime = @{@"APPLOOP_STREAM_PORT": runtimePort, @"APPLOOP_STREAM_KEY": token};
+    assert([[ALLiveSource alloc] initWithEnvironment:@{}] == nil);
+    assert([[ALLiveSource alloc] initWithEnvironment:runtime] == nil);
+    NSMutableDictionary *mixed = [runtime mutableCopy];
+    mixed[@"APPLOOP_STREAM_TOKEN"] = token;
+    assert([[ALLiveSource alloc] initWithEnvironment:mixed] == nil);
+    mixed[@"APPLOOP_STREAM_KEY"] = @"";
+    assert([[ALLiveSource alloc] initWithEnvironment:mixed] == nil);
+
+    NSMutableDictionary *collision = [runtime mutableCopy];
+    collision[@"APPLOOP_MEDIA_PORT"] = runtimePort;
+    collision[@"APPLOOP_MEDIA_TOKEN"] = token;
+    assertInvalidConfiguration(collision);
+    collision[@"APPLOOP_STREAM_PORT"] = [@"00000" stringByAppendingString:runtimePort];
+    assertInvalidConfiguration(collision);
+
+    NSString *legacyPort;
+    int legacyListener = listenOnLoopback(&legacyPort);
+    NSMutableDictionary *legacy = [@{@"APPLOOP_STREAM_PORT": legacyPort, @"APPLOOP_STREAM_TOKEN": token} mutableCopy];
+    for (NSDictionary *media in @[
+        @{@"APPLOOP_MEDIA_PORT": legacyPort},
+        @{@"APPLOOP_MEDIA_TOKEN": token},
+        @{@"APPLOOP_MEDIA_PORT": @"", @"APPLOOP_MEDIA_TOKEN": token},
+        @{@"APPLOOP_MEDIA_PORT": @"0", @"APPLOOP_MEDIA_TOKEN": token},
+        @{@"APPLOOP_MEDIA_PORT": @"65536", @"APPLOOP_MEDIA_TOKEN": token},
+        @{@"APPLOOP_MEDIA_PORT": @"1x", @"APPLOOP_MEDIA_TOKEN": token},
+        @{@"APPLOOP_MEDIA_PORT": legacyPort, @"APPLOOP_MEDIA_TOKEN": token.uppercaseString},
+        @{@"APPLOOP_MEDIA_PORT": legacyPort, @"APPLOOP_MEDIA_TOKEN": @"short"},
+    ]) {
+        NSMutableDictionary *environment = [legacy mutableCopy];
+        [environment addEntriesFromDictionary:media];
+        assertInvalidConfiguration(environment);
+    }
+    struct pollfd socket = {.fd = legacyListener, .events = POLLIN};
+    assert(poll(&socket, 1, 0) == 0);
+    assert([[ALLiveSource alloc] initWithEnvironment:legacy]);
+    int fd = acceptGreeting(legacyListener);
+    close(legacyListener);
+    close(fd);
+}
+
 int main(void) {
     @autoreleasepool {
-        for (NSArray<NSString *> *credentials in @[@[@"0", token], @[@"65536", token],
-              @[@"1x", token], @[@"1", token.uppercaseString], @[@"1", @"short"]]) {
-            ALLiveSource *invalid = [[ALLiveSource alloc] initWithPort:credentials[0] token:credentials[1]];
-            ALLiveCounts ignored;
-            NSString *error;
-            [invalid stateForAudio:YES counts:&ignored error:&error];
-            assert([error isEqual:@"invalid_stream_configuration"]);
-        }
+        NSString *runtimePort;
+        int runtimeListener = listenOnLoopback(&runtimePort);
 
-        int listener = socket(AF_INET, SOCK_STREAM, 0);
-        assert(listener >= 0);
-        struct sockaddr_in address = {
-            .sin_len = sizeof(address), .sin_family = AF_INET,
-            .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
-        };
-        assert(bind(listener, (struct sockaddr *)&address, sizeof(address)) == 0);
-        socklen_t addressLength = sizeof(address);
-        assert(getsockname(listener, (struct sockaddr *)&address, &addressLength) == 0);
-        assert(listen(listener, 4) == 0);
-        NSString *port = [NSString stringWithFormat:@"%u", ntohs(address.sin_port)];
-        ALLiveSource *source = [[ALLiveSource alloc] initWithPort:port token:token];
+        NSString *port;
+        int listener = listenOnLoopback(&port);
+        ALLiveSource *source = [[ALLiveSource alloc] initWithEnvironment:@{
+            @"APPLOOP_MEDIA_PORT": port,
+            @"APPLOOP_MEDIA_TOKEN": token,
+            @"APPLOOP_STREAM_PORT": runtimePort,
+            @"APPLOOP_STREAM_KEY": @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            @"APPLOOP_STREAM_TOKEN": @"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        }];
         dispatch_queue_t mediaQueue = dispatch_queue_create("test.live.media", DISPATCH_QUEUE_SERIAL);
         dispatch_source_t signal = dispatch_source_create(DISPATCH_SOURCE_TYPE_DATA_ADD, 0, 0, mediaQueue);
         dispatch_semaphore_t wake = dispatch_semaphore_create(0);
@@ -233,8 +290,12 @@ int main(void) {
         }
         assert(counts(source, YES).delivered == 66 && counts(source, YES).dropped == 0);
         assert(take(source, YES, &generation) == nil);
+        testEnvironment(runtimePort);
         close(fd);
         close(listener);
-        puts("PASS loopback greeting, split frames, bounded pressure, stale data, and reconnect");
+        struct pollfd runtimeSocket = {.fd = runtimeListener, .events = POLLIN};
+        assert(poll(&runtimeSocket, 1, 0) == 0);
+        close(runtimeListener);
+        puts("PASS media configuration, loopback greeting, split frames, bounded pressure, stale data, and reconnect");
     }
 }

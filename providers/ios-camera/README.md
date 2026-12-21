@@ -70,8 +70,8 @@ python3 integration/p2/live_receipts.py --device both --allow-device
 
 ## 本地 TCP 实时输入
 
-为同一个目标 App 进程设置 `SIMCTL_CHILD_APPLOOP_STREAM_PORT` 和
-`SIMCTL_CHILD_APPLOOP_STREAM_TOKEN`。端口范围为 1–65535，令牌必须为
+为同一个目标 App 进程设置 `SIMCTL_CHILD_APPLOOP_MEDIA_PORT` 和
+`SIMCTL_CHILD_APPLOOP_MEDIA_TOKEN`。端口范围为 1–65535，令牌必须为
 64 个小写十六进制字符。仍使用 `SIMCTL_CHILD_APPLOOP_CAMERA=1` 和
 `SIMCTL_CHILD_APPLOOP_AUDIO=1` 分别启用相机与麦克风。两个开关均可在宿主片源关闭时启用，
 App 可先启动两个独立会话并订阅原有 delegate。
@@ -91,7 +91,11 @@ App 可先启动两个独立会话并订阅原有 delegate。
 断开、格式错误或一个包在三秒内未收完整时，插件清空队列并尝试重新连接。
 实时包到达会触发分发。每路 delegate 最多同时处理一个包，回调返回后继续读取积压的包。视频预览与数据回调并存时，主线程最多排队一次预览更新。
 TCP 模式不读取回放标记或媒体文件，只将统计回执写入 Documents。
-两项新环境变量均省略时继续使用文件回放模式。
+两项媒体环境变量均省略时，独立宿主仍可使用旧版
+`SIMCTL_CHILD_APPLOOP_STREAM_PORT` 和 `SIMCTL_CHILD_APPLOOP_STREAM_TOKEN`。
+如果设置了 RuntimeKit 的 `SIMCTL_CHILD_APPLOOP_STREAM_KEY`，则忽略这组旧版媒体配置。
+没有媒体配置时继续使用文件回放模式。显式媒体配置不完整、格式错误或与 RuntimeKit
+共用同一端口时，报告 `invalid_stream_configuration`。
 
 `ready` 表示 App 会话已订阅对应回调。`waiting_for_frames` 表示已连接且尚未收到对应媒体。
 `received` 和 `dropped` 分别记录收到的完整包和丢弃的包，`delivered` 在 delegate 返回后累加。`queueDropped`、`disconnectDropped` 和 `deliveryDropped` 分别记录队列溢出、断开时未交付和交付失败。

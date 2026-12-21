@@ -64,6 +64,8 @@ bin/apploop session runtime "$SESSION_ID" perform --params '{"name":"fetch-profi
 
 宿主可为启动的模拟器进程设置 `APPLOOP_STREAM_PORT`（十进制端口）和 `APPLOOP_STREAM_KEY`（本次会话独立的 64 位小写十六进制密钥）。启用推送时，SDK 从后台队列主动连接 `127.0.0.1`，完成双向 HMAC-SHA256 验证后推送状态，并通过同一连接接收测试操作。环境变量格式不合法时，启动会返回固定错误。密钥留在进程环境和内存中。
 
+在同一应用中接入[相机和麦克风](../ios-camera/README.md)时，媒体中继独立使用 `APPLOOP_MEDIA_PORT` 和 `APPLOOP_MEDIA_TOKEN`。保留 `APPLOOP_STREAM_PORT` 与 `APPLOOP_STREAM_KEY` 给 RuntimeKit。只需要文件桥接时，同时省略这两个 RuntimeKit 参数。
+
 每次连接或重连都会采集当前完整快照。在线时，每次 `publish()` 都会采集一份独立快照。待发送状态最多保留 16 份，溢出时丢弃最早的待发送状态，序号缺口可供宿主检测。连接断开时的最新状态会在重连后重新采集。基于后台定时器的心跳约每秒发送一次，主线程完成心跳探测后计数才会前进。
 
 宿主每次只能提交一个操作。请求上限为 16 KiB，帧上限为 256 KiB。连接重试采用最长两秒的退避。已经接收过的变更请求 ID 在同一个 SDK 实例的生命周期内只能执行一次。变更 ID 集合达到 65,536 条时，SDK 拒绝新的变更请求。

@@ -54,6 +54,12 @@ python3 -B integration/p1/verify_crash.py
 python3 -B integration/p2/check_sessions.py
 ```
 
+[媒体和实时状态联合测试](../integration/p2/README.md)在同一台专用 iPad 模拟器上同时启用合成相机和麦克风。在应用持续接收音视频时切换页面，检查同一进程的新状态与两路应用回调，再关闭输入和回收设备。
+
+```sh
+python3 -B integration/p2/check_media_runtime.py
+```
+
 ## 3. Android 与双端 CI
 
 准备 [SDK、ADB 和 AVD](android.md)、[JDK 与 Gradle](gradle.md)。令 `AVD` 为本机授权使用的测试配置名。首次构建允许 Gradle 从项目配置的仓库获取依赖。已有缓存时给构建和双端脚本添加 `--offline`。

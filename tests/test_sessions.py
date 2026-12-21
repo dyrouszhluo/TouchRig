@@ -5,6 +5,7 @@ import os
 import tempfile
 import time
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -45,6 +46,38 @@ class SessionsTest(unittest.TestCase):
 
     def start(self, request="first", **params):
         return sessions.call(self.project, "start", {"requestId": request, "demo": True, **params})
+
+    def test_launch_receives_independent_media_and_runtime_connections(self):
+        worker = Worker(sessions.Store(self.project), self.start()["session"]["id"])
+        bundle = "dev.apploop.fixture"
+        app = self.project / "Fixture.app"
+        documents = self.project / "Documents"
+        documents.mkdir()
+        with ExitStack() as mocks, ExitStack() as session:
+            device = mocks.enter_context(patch("apploop.device.Device")).return_value
+            device.udid = "fixture-simulator"
+            device.install.return_value = documents
+            device.launch.side_effect = InterruptedError("launch captured")
+            mocks.enter_context(patch.object(worker, "app", return_value=(app, bundle)))
+            mocks.enter_context(patch.object(worker, "providers", return_value=[]))
+            mocks.enter_context(patch.object(worker, "final_telemetry"))
+            mocks.enter_context(patch("apploop.live.prepare", return_value=self.project / "media-host"))
+            mocks.enter_context(patch("apploop.provenance.tree_digest"))
+            mocks.enter_context(patch("apploop.provenance.measure", return_value={}))
+            mocks.enter_context(patch("apploop.runtime_bridge.prepare"))
+
+            with self.assertRaisesRegex(InterruptedError, "launch captured"):
+                worker.run(session)
+
+            environment = device.launch.call_args.args[1]
+            self.assertEqual(environment["APPLOOP_STREAM_PORT"], str(worker.stream.port))
+            self.assertEqual(environment["APPLOOP_STREAM_KEY"], worker.stream.key)
+            self.assertNotEqual(environment["APPLOOP_MEDIA_PORT"], environment["APPLOOP_STREAM_PORT"])
+            self.assertNotEqual(environment["APPLOOP_MEDIA_TOKEN"], environment["APPLOOP_STREAM_KEY"])
+            self.assertEqual({key: environment[key] for key in worker.relay.env}, worker.relay.env)
+            self.assertEqual(environment["APPLOOP_CAMERA"], "1")
+            self.assertEqual(environment["APPLOOP_AUDIO"], "1")
+            self.assertNotIn("APPLOOP_STREAM_TOKEN", environment)
 
     def test_capacity_idempotency_scope_and_recovery(self):
         first = self.start()["session"]

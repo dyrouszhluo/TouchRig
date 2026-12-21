@@ -795,9 +795,7 @@ __attribute__((constructor)) static void installCamera(void) {
 
         NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
         [NSFileManager.defaultManager createDirectoryAtPath:documents withIntermediateDirectories:YES attributes:nil error:NULL];
-        NSString *port = env[@"APPLOOP_STREAM_PORT"];
-        NSString *token = env[@"APPLOOP_STREAM_TOKEN"];
-        ALLiveSource *source = port || token ? [[ALLiveSource alloc] initWithPort:port token:token] : nil;
+        ALLiveSource *source = [[ALLiveSource alloc] initWithEnvironment:env];
         if (video) {
             videoPump = [[ALReplayPump alloc] initWithDocuments:documents audio:NO liveSource:source];
         }

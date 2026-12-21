@@ -73,8 +73,9 @@ def _stop_process(proc: subprocess.Popen) -> None:
 
 
 def _producer_env() -> dict:
+    credentials = {"APPLOOP_MEDIA_TOKEN", "APPLOOP_STREAM_TOKEN", "APPLOOP_STREAM_KEY"}
     return {key: value for key, value in os.environ.items()
-            if key not in ("APPLOOP_STREAM_TOKEN", "SIMCTL_CHILD_APPLOOP_STREAM_TOKEN")}
+            if key.removeprefix("SIMCTL_CHILD_") not in credentials}
 
 
 def prepare(work: Path, cancelled: Callable[[], bool]) -> Path:
@@ -277,8 +278,8 @@ class Relay:
             if self._listener is None:
                 raise RuntimeError("The media relay is closed.")
             return {
-                "APPLOOP_STREAM_PORT": str(self._listener.getsockname()[1]),
-                "APPLOOP_STREAM_TOKEN": self._token, "APPLOOP_CAMERA": "1", "APPLOOP_AUDIO": "1",
+                "APPLOOP_MEDIA_PORT": str(self._listener.getsockname()[1]),
+                "APPLOOP_MEDIA_TOKEN": self._token, "APPLOOP_CAMERA": "1", "APPLOOP_AUDIO": "1",
             }
 
     def start(self, options: dict) -> None:

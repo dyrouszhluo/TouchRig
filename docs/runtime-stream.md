@@ -28,6 +28,10 @@ sequenceDiagram
 
 旧 Swift 应用继续使用 `session runtime "$SID" inspect`。旧 Android 应用用 `android start --runtime`，然后使用原有的 `android runtime`。不要为旧 SDK 强制指定 `--stream`。没有注册的业务数据不会出现在状态里。iOS 真机暂不支持此通道。
 
+### 在同一台模拟器上调试音视频
+
+从 3.3.2 起，iOS 媒体中继和 RuntimeKit 使用不同的本地连接。`session start` 会分别配置这两条连接。启用输入时，同时核对应用收到的帧数和音频包数，以及业务状态是否更新。媒体源已启动不代表应用已经收到数据。[联合复验](../integration/p2/README.md)使用合成输入，无需打开本机传感器。
+
 ## 操作示例
 
 以下示例使用随包的可重置 Lab。命令在项目根目录执行，变量取自刚创建的测试会话或租约。真实项目需换成自己的目标、控件和字段。

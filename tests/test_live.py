@@ -12,8 +12,13 @@ from unittest.mock import patch
 from apploop import live
 
 
+PRODUCER_CREDENTIALS = tuple(
+    prefix + key
+    for prefix in ("", "SIMCTL_CHILD_")
+    for key in ("APPLOOP_MEDIA_TOKEN", "APPLOOP_STREAM_TOKEN", "APPLOOP_STREAM_KEY")
+)
+
 HOST = """\
-import os
 import struct
 import sys
 import time
@@ -25,7 +30,6 @@ if args == ["devices"]:
     sys.exit()
 assert args.pop(0) == "stream"
 assert "--allow-device" in args if "device" in args else "--allow-device" not in args
-assert not os.environ.get("APPLOOP_STREAM_TOKEN")
 if "--allow-device" in args:
     args.remove("--allow-device")
 options = dict(zip(args[::2], args[1::2]))
@@ -81,19 +85,25 @@ class TestLiveRelay(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name)
         self.host = self.path / "host"
-        self.host.write_text(f"#!{sys.executable}\n" + HOST)
+        self.host.write_text(
+            f"#!{sys.executable}\nimport os\n"
+            f"assert os.environ.keys().isdisjoint({PRODUCER_CREDENTIALS!r})\n"
+            + HOST
+        )
         self.host.chmod(0o700)
         self.documents = self.path / "Documents"
         self.documents.mkdir()
-        env = patch.dict(os.environ, {"APPLOOP_HOME": temp.name, "APPLOOP_STREAM_TOKEN": "never inherited"})
+        env = patch.dict(os.environ, {
+            "APPLOOP_HOME": temp.name, **dict.fromkeys(PRODUCER_CREDENTIALS, "never inherited"),
+        })
         self.addCleanup(env.stop)
         env.start()
 
     def connect(self, relay, token=None):
         env = relay.env
-        client = socket.create_connection(("127.0.0.1", int(env["APPLOOP_STREAM_PORT"])), timeout=2)
+        client = socket.create_connection(("127.0.0.1", int(env["APPLOOP_MEDIA_PORT"])), timeout=2)
         self.addCleanup(client.close)
-        greeting = f"APPLOOP/2 {token or env['APPLOOP_STREAM_TOKEN']}\n".encode("ascii")
+        greeting = f"APPLOOP/2 {token or env['APPLOOP_MEDIA_TOKEN']}\n".encode("ascii")
         client.sendall(greeting[:13])
         client.sendall(greeting[13:])
         return client

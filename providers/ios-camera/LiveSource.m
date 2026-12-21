@@ -14,9 +14,6 @@ static const NSTimeInterval socketTimeout = 3;
 static const NSTimeInterval audioBurstGrace = 0.15;
 
 static uint16_t streamPort(NSString *text) {
-    if (text.length == 0 || text.length > 5) {
-        return 0;
-    }
     unsigned int port = 0;
     for (NSUInteger i = 0; i < text.length; i++) {
         unichar digit = [text characterAtIndex:i];
@@ -24,8 +21,11 @@ static uint16_t streamPort(NSString *text) {
             return 0;
         }
         port = port * 10 + digit - '0';
+        if (port > UINT16_MAX) {
+            return 0;
+        }
     }
-    return port <= UINT16_MAX ? (uint16_t)port : 0;
+    return (uint16_t)port;
 }
 
 static BOOL validToken(NSString *token) {
@@ -112,11 +112,27 @@ static BOOL writeGreeting(int fd, NSData *greeting, NSTimeInterval deadline) {
     NSMutableData *_payload;
 }
 
-- (instancetype)initWithPort:(NSString *)portText token:(NSString *)token {
+- (nullable instancetype)initWithEnvironment:(NSDictionary<NSString *, NSString *> *)environment {
+    NSString *portText = environment[@"APPLOOP_MEDIA_PORT"];
+    NSString *token = environment[@"APPLOOP_MEDIA_TOKEN"];
+    NSString *streamPortText = environment[@"APPLOOP_STREAM_PORT"];
+    BOOL runtimeConfigured = environment[@"APPLOOP_STREAM_KEY"] != nil;
+
+    if (!portText && !token) {
+        if (runtimeConfigured) {
+            return nil;
+        }
+        portText = streamPortText;
+        token = environment[@"APPLOOP_STREAM_TOKEN"];
+        if (!portText && !token) {
+            return nil;
+        }
+    }
+
     if ((self = [super init])) {
         _audio = [NSMutableArray array];
-        uint16_t port = streamPort(portText);
-        if (port && validToken(token)) {
+        uint16_t port = portText.length <= 5 ? streamPort(portText) : 0;
+        if (port && validToken(token) && !(runtimeConfigured && port == streamPort(streamPortText))) {
             NSData *greeting = [[NSString stringWithFormat:@"APPLOOP/2 %@\n", token] dataUsingEncoding:NSASCIIStringEncoding];
             dispatch_queue_t queue = dispatch_queue_create("dev.apploop.media.stream", DISPATCH_QUEUE_SERIAL);
             dispatch_async(queue, ^{ [self runPort:port greeting:greeting]; });

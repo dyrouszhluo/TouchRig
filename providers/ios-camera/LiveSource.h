@@ -13,7 +13,8 @@ typedef struct {
 } ALLiveCounts;
 
 @interface ALLiveSource : NSObject
-- (instancetype)initWithPort:(nullable NSString *)port token:(nullable NSString *)token;
+// A nil source selects file replay. Invalid live settings are reported by the source.
+- (nullable instancetype)initWithEnvironment:(NSDictionary<NSString *, NSString *> *)environment;
 // Coalesce wakeups when the delegate is busy. The frame queue remains bounded.
 - (void)setWakeup:(dispatch_source_t)source forAudio:(BOOL)audio;
 - (nullable NSData *)takeFrameForAudio:(BOOL)audio generation:(NSUInteger *)generation;
