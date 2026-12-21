@@ -33,6 +33,12 @@ sets `waitForDebugger`. The MCP tool `apploop_session_debug` requires a unique
 `requestId` on each mutation. Omit it for reads. The CLI supplies one for writes.
 Read the last snapshot via `session stream "$SID" snapshot`. A debugger stop
 suspends liveness deadlines. Session expiry and evidence age still advance.
+After continuing, the SDK connection that was present at the stop gets up to
+60 seconds from resume before idle timeout while it waits for main-thread
+progress. Its status remains stale with reason `resuming` until a heartbeat
+shows that the main thread has advanced. A closed socket or protocol error
+still ends the connection immediately.
+
 Check `debugger.firstStackMs` for the time to a bounded stack summary after
 LLDB reported a stop. Initial attach and symbol loading are timed separately.
 

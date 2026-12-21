@@ -68,6 +68,74 @@ class DebugIntegrationTests(unittest.TestCase):
             self.assertEqual(replay.exception.code, "SDK_DUPLICATE_REQUEST")
             self.assertEqual(self.history.query("incident")["incident"], None)
 
+    def test_resuming_keeps_the_same_stream_until_the_main_thread_advances(self):
+        with patch.multiple("apploop.runtime_stream", _IDLE_TIMEOUT=0.25,
+                            _RESUME_TIMEOUT=2), RuntimeStream(
+                "ios", APP, on_state=self.history.observe,
+                on_disconnect=self.history.runtime_disconnected) as channel:
+            client = self._resume_stream(channel)
+
+            # DAP has continued but the SDK sends nothing for over two ordinary idle windows.
+            pending = channel.changes(1, timeout_ms=650, process_instance=PROCESS)
+            self.assertTrue(pending["connected"])
+            self.assertEqual((pending["state"], pending["freshness"], pending["staleReason"]),
+                             ("stale", "stale", "resuming"))
+            self.assertFalse(pending["gap"])
+            self.assertEqual(pending["events"], [])
+
+            client.heartbeat(1)
+            client.state(2, storage={"daily": 1})
+            until(lambda: channel.status()["seq"] == 2)
+            self.assertEqual(channel.status().get("staleReason"), "resuming")
+
+            client.heartbeat(2)
+            client.state(3, storage={"daily": 2})
+            until(lambda: channel.status()["seq"] == 3)
+            updated = channel.changes(1, process_instance=PROCESS)
+            self.assertEqual(updated["freshness"], "fresh")
+            self.assertFalse(updated["gap"])
+            self.assertEqual(updated["events"], [
+                {"seq": 2, "changes": {"storage": {"daily": 1}}},
+                {"seq": 3, "changes": {"storage": {"daily": 2}}},
+            ])
+            events = self.history.query("list")["events"]
+            self.assertEqual([event["runtimeSeq"] for event in events
+                              if event["kind"] == "runtime.changed"], [2, 3])
+            self.assertFalse(any(event["kind"] in ("runtime.gap", "runtime.disconnected") for event in events))
+
+            # An advancing tick restores the ordinary idle timeout.
+            until(lambda: not channel.connected, timeout=0.8)
+            self.assertEqual(self.history.query("list")["events"][-1]["reason"], "idleTimeout")
+
+    def test_resuming_stream_disconnects_on_timeout_or_eof(self):
+        for reason in ("idleTimeout", "peerClosed"):
+            with self.subTest(reason=reason), patch.multiple(
+                    "apploop.runtime_stream", _IDLE_TIMEOUT=0.25, _RESUME_TIMEOUT=1.2):
+                disconnect = Mock()
+                with RuntimeStream("ios", APP, on_disconnect=disconnect) as channel:
+                    client = self._resume_stream(channel)
+                    if reason == "peerClosed":
+                        client.close()
+                        until(lambda: not channel.connected, timeout=0.8)
+                    else:
+                        pending = channel.changes(1, timeout_ms=650, process_instance=PROCESS)
+                        self.assertTrue(pending["connected"])
+                        until(lambda: not channel.connected)
+                    disconnect.assert_called_once_with(reason, False)
+
+    def _resume_stream(self, channel):
+        channel.bind_pid(PID)
+        client = AppClient(channel)
+        self.addCleanup(client.close)
+        self.assertIsNotNone(client.authenticate(first_seq=None))
+        client.heartbeat(1)
+        client.state(1)
+        until(lambda: channel.connected)
+        debugger = debug_session.SessionDebugger(SimpleNamespace(stream=channel, timeline=self.history))
+        debugger._event({"state": "stopped", "stopId": SID, "reason": "breakpoint"})
+        debugger._event({"state": "running"})
+        return client
+
     def test_receipt_and_replay_of_interrupted_ui(self):
         worker = session_worker.Worker(self.store, SID)
         worker.timeline = self.history

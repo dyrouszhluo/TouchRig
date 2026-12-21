@@ -1,9 +1,11 @@
 """Check app liveness and attribute crashes only to the matching launch."""
+import errno
 import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
 import plistlib
+import select
 import signal
 import subprocess
 import sys
@@ -183,12 +185,20 @@ class LaunchTest(unittest.TestCase):
         self.assertEqual(failure.exception.step, 7)
         probe.assert_called_once_with(2345, 0)
 
-    def test_unavailable_or_partial_process_info_preserves_liveness_probe(self):
-        for probe in (None, Mock(return_value=1), Mock(side_effect=OSError)):
-            with self.subTest(probe=probe), patch("apploop.darwin_process._proc_pidinfo", return_value=probe):
-                self.assertTrue(alive(os.getpid()))
-                with patch("apploop.app_exit.os.kill", side_effect=ProcessLookupError):
-                    self.assertFalse(alive(os.getpid()))
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS process events")
+    def test_inconclusive_kernel_probe_preserves_signal_check(self):
+        pid = os.getpid()
+        queue = Mock()
+        denied = Mock(ident=pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ERROR,
+                      fflags=select.KQ_NOTE_EXIT, data=errno.EPERM)
+        other = Mock(ident=pid + 1, filter=select.KQ_FILTER_PROC, flags=0, fflags=select.KQ_NOTE_EXIT)
+        with patch("apploop.darwin_process.select.kqueue", return_value=queue):
+            queue.control.side_effect = [[], [denied], [other], OSError()]
+            for _ in range(4):
+                self.assertTrue(alive(pid))
+            self.assertEqual(queue.close.call_count, 4)
+            with patch("apploop.app_exit.os.kill", side_effect=ProcessLookupError):
+                self.assertFalse(alive(pid))
 
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS process liveness")
     def test_stopped_child_is_alive_until_it_exits_even_if_unreaped(self):

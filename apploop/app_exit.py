@@ -17,7 +17,7 @@ import subprocess
 import time
 import uuid
 
-from .darwin_process import is_zombie
+from .darwin_process import has_exited
 from .reports import redact
 
 # CrashReporter writes asynchronously, sometimes several seconds after process loss.
@@ -46,7 +46,7 @@ def alive(pid):
     except PermissionError:
         pass
     # kill(pid, 0) can succeed after exit, until the parent collects the child.
-    return not is_zombie(pid)
+    return not has_exited(pid)
 
 
 def _instant(stamp):

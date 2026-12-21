@@ -32,6 +32,7 @@ _HANDSHAKE_TIMEOUT = 3
 _BIND_TIMEOUT = 8
 _FRESH_FOR = 3.5
 _IDLE_TIMEOUT = 12
+_RESUME_TIMEOUT = 60
 _APP_ID = re.compile(r"[A-Za-z0-9_.-]{1,255}")
 _PRIVATE_FIELDS = {"key", "token", "nonce"}
 _SDK_ERRORS = {
@@ -211,12 +212,15 @@ class RuntimeStream:
         self._on_state = on_state
         self._on_disconnect = on_disconnect
         self._paused = False
+        self._paused_peer = None
         self._resumed_at = 0
         self._interrupted = deque(maxlen=16)
 
     def set_paused(self, paused):
         """Debugger stops suspend liveness checks, never the actual age of evidence."""
         with self._changed:
+            if paused and not self._paused:
+                self._paused_peer = self._peer
             if self._paused and not paused:
                 self._resumed_at = monotonic()
             self._paused = paused
@@ -254,6 +258,7 @@ class RuntimeStream:
             self._closed = True
             peer = self._peer
             self._peer = None
+            self._paused_peer = None
             clients = list(self._clients.items())
             if self._listener is not None:
                 self._listener.close()
@@ -337,16 +342,25 @@ class RuntimeStream:
         try:
             frames = _Frames(peer.conn)
             self._authenticate(peer, frames)
+            deadline = monotonic() + _IDLE_TIMEOUT
             while True:
                 try:
-                    packet = frames.read(monotonic() + _IDLE_TIMEOUT)
+                    packet = frames.read(deadline)
                 except TimeoutError:
                     with self._changed:
-                        if (self._peer is peer and not self._closed and
-                                (self._paused or monotonic() - self._resumed_at < _IDLE_TIMEOUT)):
+                        if self._peer is not peer or self._closed:
+                            raise
+                        now = monotonic()
+                        if self._paused:
+                            deadline = now + _IDLE_TIMEOUT
+                            continue
+                        # LLDB can report a continue before the SDK threads run again.
+                        deadline = self._resumed_at + _RESUME_TIMEOUT
+                        if peer is self._paused_peer and peer.advanced < self._resumed_at and now < deadline:
                             continue
                     raise
                 self._receive(peer, packet)
+                deadline = monotonic() + _IDLE_TIMEOUT
         except EOFError:
             reason = "peerClosed"
         except TimeoutError:
@@ -365,6 +379,8 @@ class RuntimeStream:
         if self._peer is not peer:
             return
         self._peer = None
+        if self._paused_peer is peer:
+            self._paused_peer = None
         if reason is not None and peer.ready and self._on_disconnect is not None:
             pending = self._pending
             awaiting_receipt = (pending is not None and pending.peer is peer and pending.reply is None
