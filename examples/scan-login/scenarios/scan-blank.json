@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "name": "scan-blank",
+  "app": {
+    "path": "@sample",
+    "scheme": "ScanLogin"
+  },
+  "camera": "blank",
+  "network": {
+    "status": 200
+  },
+  "steps": [
+    {"tap": "scanButton"},
+    {"play": "camera"},
+    {"expect": {"requests": 0}},
+    {"expect": {"visible": "scanningIndicator"}},
+    {"expect": {"absent": "loadingIndicator"}}
+  ]
+}

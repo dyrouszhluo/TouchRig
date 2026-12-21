@@ -1,0 +1,18 @@
+{
+  "schema": "apploop.project.v1",
+  "name": "RuntimeNoDeviceFixture",
+  "target": "RuntimeNoDeviceApp",
+  "sources": [
+    "Sources/CaptureService.swift"
+  ],
+  "objcSources": [],
+  "probeSources": [],
+  "expectedEntrySymbols": [
+    "apploop_target_start_capture"
+  ],
+  "probeSymbolPrefix": "apploop_probe_",
+  "frameworks": [
+    "AVFoundation",
+    "Foundation"
+  ]
+}

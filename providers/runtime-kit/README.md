@@ -1,0 +1,85 @@
+# RuntimeKit
+
+RuntimeKit 为 iOS Simulator 的 Debug App 提供应用主动注册的日志、登录态、路由、存储观察和测试网络。Input Lab 注册了完整示例。SDK 只依赖 Foundation，目标可设置为 iOS 16 或更高版本。
+
+## 接入 Debug App
+
+1. 把 `RuntimeKit.swift` 和 `RuntimeBridge.swift` 加入 App target。为 Debug 配置设定 Swift Active Compilation Conditions `DEBUG`。接入代码也应放在 `#if DEBUG` 中。
+2. 在主线程创建并保留一个 `RuntimeKit` 实例。先注册需要观察的字段和允许执行的测试动作，再调用 `try runtime.startIfEnabled()`。启动 App 时传入 `APPLOOP_RUNTIME=1` 才会创建桥接文件。通过 `simctl launch` 传环境变量时使用 `SIMCTL_CHILD_APPLOOP_RUNTIME=1`。
+3. 让被测业务通过显式注入的测试传输调用 `response(for:)`。对于超时和拒绝，按应用的错误分支处理。测试传输没有联网能力，接入层遇到拒绝时也应结束该请求。
+
+### 独立观察点
+
+下面的每个注册点可单独使用。示例变量由应用自己的测试业务逻辑维护。
+
+```swift
+runtime.registerLog("profile.loaded", fields: [
+    "attempt": .integer,
+    "source": .symbol(["fixture"]),
+    "token": .redacted
+])
+runtime.log("profile.loaded", fields: ["attempt": .integer(1), "source": .symbol("fixture")])
+```
+
+```swift
+runtime.observeLogin(aliases: ["demo-a", "demo-b"]) { (loginStatus, fixtureAlias) }
+runtime.observeRoute(identifiers: ["home", "details"]) { currentRoute }
+```
+
+```swift
+runtime.observeStorage("compactMode", as: .boolean) {
+    .boolean(UserDefaults.standard.bool(forKey: "compactMode"))
+}
+```
+
+```swift
+runtime.registerEndpoint("profile", successBody: Data(#"{"name":"Demo"}"#.utf8))
+runtime.registerAction("login", arguments: ["alias": ["demo-a", "demo-b"]]) { arguments in
+    try fixtureSession.signIn(alias: arguments["alias"]!)
+}
+runtime.registerReset { fixtureSession.reset() }
+```
+
+日志仅接收已注册的事件和字段。已注册字段类型错误、符号不在允许列表中或字段规则为 `.redacted` 时，输出占位符 `[REDACTED]`。未通过类型或符号检查的存储值直接省略。注册者应使用固定测试代号、合成账号和安全计数，避免从账号、URL、日志文本或认证资料生成字段名及允许列表。登录状态可以更新为已过期并保留合成账号代号。未知代号和路由在快照中显示为 `null`。
+
+测试动作的参数必须精确匹配已注册的参数名和固定值集合。抛出的错误映射为固定的 `ACTION_FAILED`，应用错误描述留在应用内。注册动作应保持同步且快速。网络超时在调用时立即返回确定性的超时结果。所有注册、观察、日志和调用都在主线程执行。
+
+## Input Lab
+
+开启 RuntimeKit 的 Input Lab 在应用标题下显示登录态、路由和最近一次资料读取的结果。Runtime 菜单也可手动触发登录、过期、路由和资料读取。使用一个运行中的 AppLoop 会话的 ID 从仓库根目录调用：
+
+```sh
+bin/apploop session runtime "$SESSION_ID" inspect --json
+bin/apploop session runtime "$SESSION_ID" perform --params '{"name":"login","args":{"alias":"demo-a"}}' --json
+bin/apploop session runtime "$SESSION_ID" mock --params '{"endpoint":"profile","outcome":"success"}' --json
+bin/apploop session runtime "$SESSION_ID" perform --params '{"name":"fetch-profile"}' --json
+```
+
+把 Mock 结果改为 `http-500` 或 `timeout` 后重复资料读取，可以观察错误处理、日志以及 Mock 命中数。用 `clear` 清除 Mock 后读取会记录 `mock-miss`。执行 `expire` 后登录态会变为 `expired`，路由回到 `home`，资料读取动作返回 `ACTION_FAILED`。其余注册动作包括 `logout`、`switch-account`（接受 `alias`）和 `route`（接受 `home`、`profile` 或 `settings`）。
+
+## 桥接协议
+
+目录为 App 沙盒的 `Documents/AppLoopRuntime`。宿主在新进程启动前清理上次会话的桥接文件，启动后等待原子写入的 `ready.json`（`{"version":1}`）。
+
+宿主串行操作，每次原子替换 `request.json` 并等待同一 ID 的 `response.json`。请求限制为 16 KiB。ID 是 32 位小写十六进制，应为每次新操作生成唯一值。进程内已处理 ID 会被忽略，响应写入失败会重试写入。重新启动时已存在的最后一个回执也会阻止相同 ID 再次执行。缺少有效 ID 或无法解码的请求不会产生回执。
+
+| `action` | `params` |
+| --- | --- |
+| `inspect` | `{}` |
+| `perform` | `{"name":"login","args":{"alias":"demo-a"}}`。无参数动作可省略 `args` |
+| `mock` | `{"endpoint":"profile","outcome":"success"}`。支持 `success`、`http-500`、`timeout`、`clear` |
+| `reset` | `{}`。执行应用的重置动作并清空 Mock、计数和日志 |
+
+成功回执含 `id`、`ok: true` 和 `snapshot`。快照字段为：
+
+- `login`（`status` 和 `alias`）、`route`、`storage`（注册的安全标量）。
+- `network`（注册的端点及其 `outcome`、`hits`、`misses`）。未配置的端点每次请求都会产生未命中，未知端点直接拒绝。配置变更保留累计计数。
+- `logs`（最近 100 条记录，含 `sequence`、`level`、`event` 和 `fields`）及 `actions`（注册的动作名）。
+
+失败回执含 `id`、`ok: false` 和 `error`（固定 `code`、`message`）。错误代码包括 `INVALID_REQUEST`、`UNKNOWN_ACTION`、`UNKNOWN_ENDPOINT`、`INVALID_ARGUMENTS` 和 `ACTION_FAILED`。
+
+## 验证
+
+在装有 Xcode 的 Mac 执行 `providers/runtime-kit/test.sh`，测试脱敏、参数白名单、异常回执、Mock 拒绝、状态重置、主循环轮询和回执重试，并验证未启用 `DEBUG` 时 SDK 无法引用。脚本使用临时目录和合成数据，独立于模拟器。
+
+`examples/input-lab/build.sh /absolute/path/InputLab.app` 编译 Debug 示例。设置 `CONFIGURATION=Release` 会编译省略 RuntimeKit 的示例。

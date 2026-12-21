@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">AppLoop Android Lab</string>
+    <string name="wordmark">APPLOOP</string>
+    <string name="lab_title">Android Lab</string>
+    <string name="lab_description">Explore app state with simulated actions.</string>
+    <string name="state_title">App state</string>
+    <string name="actions_title">Actions</string>
+    <string name="signed_in">Signed in</string>
+    <string name="login">Sign in</string>
+    <string name="fetch_profile">Fetch profile</string>
+    <string name="logout">Sign out</string>
+    <string name="state_format">Sign-in: %1$s\nRoute: %2$s\nMock outcome: %3$s</string>
+    <string name="account_format">%1$s (%2$s)</string>
+    <string name="status_out">Signed out</string>
+    <string name="status_in">Signed in</string>
+    <string name="status_expired">Expired</string>
+    <string name="route_home">Home</string>
+    <string name="route_profile">Profile</string>
+    <string name="route_settings">Settings</string>
+    <string name="result_idle">Idle</string>
+    <string name="result_success">Success</string>
+    <string name="result_timeout">Timed out</string>
+    <string name="result_http">HTTP 500</string>
+    <string name="result_miss">No mock match</string>
+</resources>

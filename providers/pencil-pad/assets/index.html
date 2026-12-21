@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <title>Pencil Pad · AppLoop</title>
+  <link rel="stylesheet" href="/pad.css">
+  <script src="/pad.js" defer></script>
+</head>
+<body>
+  <main class="layout">
+    <header class="masthead">
+      <div>
+        <p class="brand">AppLoop</p>
+        <h1>Pencil Pad</h1>
+      </div>
+      <div class="connection">
+        <p id="connection" class="status" data-state="waiting" role="status">Connecting</p>
+        <span id="lifetime"></span>
+      </div>
+    </header>
+    <section class="sheet" aria-labelledby="sheet-title">
+      <div class="toolbar">
+        <h2 id="sheet-title">Stroke preview</h2>
+        <div class="actions">
+          <button type="button" id="undo" disabled>Undo</button>
+          <button type="button" id="clear" disabled>Clear</button>
+        </div>
+      </div>
+      <div class="surface">
+        <canvas id="pad" aria-label="Apple Pencil drawing surface" aria-describedby="pad-help"></canvas>
+        <div class="prompt" id="prompt" aria-hidden="true">
+          <span class="crosshair"></span>
+          <span>Draw with Apple Pencil</span>
+        </div>
+      </div>
+      <p class="caption" id="pad-help">Lift the Pencil to send the stroke to the paired simulator.</p>
+    </section>
+    <aside class="diagnostics" aria-labelledby="diagnostics-title">
+      <div class="diagnostics-header">
+        <h2 id="diagnostics-title">Delivery</h2>
+        <button type="button" id="refresh" disabled>Check connection</button>
+      </div>
+      <p id="feedback" role="status">Checking for a foreground PencilKit canvas.</p>
+      <dl>
+        <div><dt>Canvas strokes</dt><dd id="strokes">—</dd></div>
+        <div><dt>Last stroke samples</dt><dd id="samples">—</dd></div>
+        <div><dt>Last stroke SDK posts</dt><dd id="posted">—</dd></div>
+      </dl>
+      <p class="caption">PencilKit document updates and AppLoop SDK notifications.</p>
+    </aside>
+  </main>
+</body>
+</html>

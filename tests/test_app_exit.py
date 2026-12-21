@@ -1,0 +1,149 @@
+"""Crash attribution must require a matching incident for this specific launch."""
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+import plistlib
+import tempfile
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+from apploop.app_exit import Launch, ProcessGone
+from apploop.reports import junit
+from apploop.session_worker import Worker
+from apploop.session_protocol import SessionError
+
+
+def stamp(timestamp):
+    return datetime.fromtimestamp(timestamp, timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f %z")
+
+
+class LaunchTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.app = self.root / "Demo.app"
+        self.app.mkdir()
+        self.log = self.root / "Demo-123.ips"
+        self.bundle = "org.test.demo"
+        self.udid = "C0024DBA-89B7-42A0-BF3F-0FE58D352CCE"
+        self.start = time.time() - 2
+        self.launch = Launch(self.app, self.bundle, self.udid, self.start, 2345)
+        (self.app / "Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleIdentifier": self.bundle, "CFBundleExecutable": "Demo",
+        }))
+        self.uuid = "ff71a27b-8605-42c8-bff9-b72a3e85b374"
+        self.name = "Demo.debug.dylib"
+        self.dwarf = self.root / "Demo.app.dSYM/Contents/Resources/DWARF"
+        self.dwarf.mkdir(parents=True)
+        (self.dwarf / self.name).write_bytes(b"test")
+        container = f"/Users/private/Library/Developer/CoreSimulator/Devices/{self.udid}/app/Demo.app"
+        self.record = {
+            "procName": "Demo", "procPath": container + "/Demo", "pid": 2345,
+            "bundleInfo": {"CFBundleIdentifier": self.bundle}, "procLaunch": stamp(self.start + .1),
+            "captureTime": stamp(self.start + 1), "exception": {"signal": "SIGTRAP", "type": "EXC_BREAKPOINT"},
+            "asi": {"sensitive": "SAMPLE-SECRET"}, "faultingThread": 0,
+            "threads": [{"frames": [{"imageIndex": 0, "imageOffset": 42},
+                                    {"imageIndex": 1, "imageOffset": 10},
+                                    {"imageIndex": 1, "imageOffset": 5000000}]}],
+            "usedImages": [{"name": "libSwiftCore.dylib"}, {"name": self.name, "base": 65536,
+                            "size": 500, "arch": "arm64", "uuid": self.uuid, "path": container + "/" + self.name}],
+        }
+        self.write()
+
+    def write(self, **changes):
+        self.log.write_text('{"bug_type":"309"}\n' + json.dumps({**self.record, **changes}))
+
+    def check(self, **options):
+        return self.launch.diagnose(directory=self.root, timeout=0, **options)
+
+    def test_verified_arm64_frames_are_path_free(self):
+        with patch("apploop.app_exit._tool", side_effect=[
+            ["UUID: fake (x86_64)", f"UUID: {self.uuid.upper()} (arm64) private"],
+            ["sensitive function (in Demo) (/Users/private/测试 View.swift:46)",
+             "another untrusted message (token=123)", "not a source file"],
+        ]) as tools:
+            result = self.check()
+        self.assertEqual(result["code"], "APP_CRASHED")
+        self.assertEqual(result["crash"]["frames"], [{"file": "测试 View.swift", "line": 46}])
+        self.assertEqual(result["crash"]["symbolication"], "matched")
+        self.assertEqual(tools.call_args.args[-3:], ("-l", "0x10000", "0x1000a"))
+        for private in ("private", "SAMPLE-SECRET", "sensitive", self.udid, self.uuid, "2345", "token"):
+            self.assertNotIn(private, str(result))
+        xml = junit({"failure": {**result, "step": 4}, "exitCode": 4, "outcome": "error", "cleanup": "complete"})
+        self.assertIn("APP_CRASHED", xml)
+        self.assertIn("测试 View.swift:46", xml)
+
+    def test_mismatched_or_missing_symbols_never_report_a_line(self):
+        for bad in (f"UUID: {self.uuid} (x86_64)", "UUID: other (arm64)"):
+            with patch("apploop.app_exit._tool", return_value=[bad]) as tool:
+                r = self.check()
+            self.assertEqual(tool.call_count, 1)
+            self.assertEqual(r["code"], "APP_CRASHED")
+            self.assertEqual(r["crash"]["symbolication"], "uuid_mismatch")
+            self.assertEqual(r["crash"]["frames"], [])
+        image = self.dwarf / self.name
+        image.unlink()
+        image.symlink_to(self.log)
+        with patch("apploop.app_exit._tool") as tool:
+            self.assertEqual(self.check()["crash"]["symbolication"], "no_symbols")
+        tool.assert_not_called()
+
+    def test_no_guess_for_exit_stale_pid_foreign_simulator_or_other_incident(self):
+        for change in ({"pid": 123}, {"procName": "Mail"}, {"procPath": "/not/a/simulator/Demo"},
+                       {"procPath": self.record["procPath"].replace(self.udid, "OTHER")},
+                       {"bundleInfo": {"CFBundleIdentifier": "org.other"}},
+                       {"exception": {"type": "EXC_CRASH", "signal": "SIGKILL"}},
+                       {"captureTime": stamp(self.start - 100)}, {"captureTime": stamp(self.start + 300)},
+                       {"procLaunch": stamp(self.start - 10)}, {"procLaunch": "malformed"}):
+            with self.subTest(change=change), patch("apploop.app_exit._tool") as tool:
+                self.write(**change)
+                self.assertEqual(self.check()["code"], "APP_EXITED")
+                tool.assert_not_called()
+
+    def test_abnormal_report_or_incomplete_stack_does_not_break_cleanup(self):
+        self.write(threads=None)
+        self.assertEqual(self.check()["crash"]["symbolication"], "unavailable")
+        self.log.write_bytes(b'{"bug_type":"309"}\n{"pid":')
+        self.assertEqual(self.check()["code"], "APP_EXITED")
+        self.write()
+        os.utime(self.log, (self.start-100, self.start-100))
+        self.assertEqual(self.check()["code"], "APP_EXITED")
+        self.write()
+        self.log.rename(self.root / "Other.ips")
+        self.log.symlink_to(self.root / "Other.ips")
+        self.assertEqual(self.check()["code"], "APP_EXITED")
+
+    def test_diagnostic_poll_rechecks_incomplete_file_and_respects_cancellation(self):
+        self.log.write_text("{}")
+        with patch("apploop.app_exit.time.sleep", side_effect=lambda _: self.write()), \
+                patch("apploop.app_exit._tool", return_value=[]):
+            self.assertEqual(self.launch.diagnose(directory=self.root, timeout=1)["code"], "APP_CRASHED")
+        with self.assertRaises(InterruptedError):
+            self.check(cancelled=lambda: True)
+
+    def test_guard_checks_cancellation_before_liveness_and_keeps_step(self):
+        with patch("apploop.app_exit.os.kill", side_effect=ProcessLookupError) as probe:
+            self.assertTrue(self.launch.guard(lambda: True)())
+            probe.assert_not_called()
+            with self.assertRaises(ProcessGone) as failure:
+                self.launch.guard(lambda: False, lambda: 7)()
+        self.assertEqual(failure.exception.step, 7)
+        probe.assert_called_once_with(2345, 0)
+
+    def test_session_control_and_terminal_status_share_one_diagnosis(self):
+        worker = Worker.__new__(Worker)
+        worker.cancelled = lambda: False
+        worker.launch = Mock(pid=2345)
+        worker.launch.diagnose.return_value = {"code": "APP_CRASHED", "message": "Crash", "crash": {"signal": "SIGILL"}}
+        worker.exit_error = None
+        worker.stage = Mock()
+        with patch("apploop.session_worker.app_alive", return_value=False):
+            for _ in range(2):
+                with self.assertRaises(SessionError) as error:
+                    worker.check_app()
+                self.assertEqual(error.exception.public(), worker.launch.diagnose.return_value)
+        worker.launch.diagnose.assert_called_once()
+        worker.stage.assert_called_once()

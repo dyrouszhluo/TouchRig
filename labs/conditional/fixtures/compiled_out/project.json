@@ -1,0 +1,22 @@
+{
+  "schema": "apploop.project.v1",
+  "name": "CompiledOutFixture",
+  "target": "CompiledOutApp",
+  "sources": [
+    "Sources/CaptureService.swift"
+  ],
+  "objcSources": [
+    "Sources/LegacyBridge.m"
+  ],
+  "probeSources": [
+    "Bridge/AppLoopProbe.swift"
+  ],
+  "expectedEntrySymbols": [
+    "apploop_target_start_capture"
+  ],
+  "probeSymbolPrefix": "apploop_probe_",
+  "frameworks": [
+    "AVFoundation",
+    "Foundation"
+  ]
+}

@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "id": "baseline",
+      "operation": "inspect",
+      "expect": {
+        "login": {"status": "signed-out", "alias": null},
+        "route": "home",
+        "storage": {"profileResult": "idle"},
+        "network": {"profile": {"outcome": null, "hits": 0, "misses": 0}}
+      }
+    },
+    {
+      "id": "sign-in",
+      "operation": "perform",
+      "params": {"name": "login", "args": {"alias": "demo-a"}},
+      "expect": {"login": {"status": "signed-in", "alias": "demo-a"}}
+    },
+    {
+      "id": "server-error",
+      "operation": "mock",
+      "params": {"endpoint": "profile", "outcome": "http-500"},
+      "expect": {"network": {"profile": {"outcome": "http-500", "hits": 0, "misses": 0}}}
+    },
+    {
+      "id": "observe-server-error",
+      "operation": "perform",
+      "params": {"name": "fetch-profile"},
+      "expect": {
+        "login": {"status": "signed-in"},
+        "storage": {"profileResult": "http-500"},
+        "network": {"profile": {"hits": 1, "misses": 0}},
+        "events": [{"name": {"ios": "profile.fetched", "android": "profile.fetch"},
+                    "level": "warning", "fields": {"result": "http-500"}}]
+      }
+    },
+    {
+      "id": "timeout",
+      "operation": "mock",
+      "params": {"endpoint": "profile", "outcome": "timeout"},
+      "expect": {"network": {"profile": {"outcome": "timeout", "hits": 1, "misses": 0}}}
+    },
+    {
+      "id": "observe-timeout",
+      "operation": "perform",
+      "params": {"name": "fetch-profile"},
+      "expect": {
+        "login": {"status": "signed-in"},
+        "storage": {"profileResult": "timeout"},
+        "network": {"profile": {"hits": 2, "misses": 0}},
+        "events": [{"name": {"ios": "profile.fetched", "android": "profile.fetch"},
+                    "level": "warning", "fields": {"result": "timeout"}}]
+      }
+    },
+    {
+      "id": "session-expired",
+      "operation": "perform",
+      "params": {"name": "expire"},
+      "expect": {
+        "login": {"status": "expired", "alias": "demo-a"},
+        "route": "home",
+        "storage": {"profileResult": "idle"},
+        "events": [{"name": {"ios": "login.changed", "android": "auth.changed"},
+                    "fields": {"status": "expired"}}]
+      }
+    },
+    {
+      "id": "reauthenticate",
+      "operation": "perform",
+      "params": {"name": "login", "args": {"alias": "demo-a"}},
+      "expect": {
+        "login": {"status": "signed-in", "alias": "demo-a"},
+        "events": [{"name": {"ios": "login.changed", "android": "auth.changed"},
+                    "fields": {"status": "signed-in"}}]
+      }
+    },
+    {
+      "id": "restore-service",
+      "operation": "mock",
+      "params": {"endpoint": "profile", "outcome": "success"},
+      "expect": {"network": {"profile": {"outcome": "success", "hits": 2, "misses": 0}}}
+    },
+    {
+      "id": "observe-recovery",
+      "operation": "perform",
+      "params": {"name": "fetch-profile"},
+      "expect": {
+        "login": {"status": "signed-in"},
+        "storage": {"profileResult": "success"},
+        "network": {"profile": {"hits": 3, "misses": 0}},
+        "events": [{"name": {"ios": "profile.fetched", "android": "profile.fetch"},
+                    "level": "info", "fields": {"result": "success"}}]
+      }
+    },
+    {
+      "id": "isolate-new-account",
+      "operation": "perform",
+      "params": {"name": "switch-account", "args": {"alias": "demo-b"}},
+      "expect": {
+        "login": {"status": "signed-in", "alias": "demo-b"},
+        "storage": {"profileResult": "idle"},
+        "events": [{"name": {"ios": "login.changed", "android": "auth.changed"},
+                    "fields": {"alias": "demo-b"}}]
+      }
+    }
+  ]
+}

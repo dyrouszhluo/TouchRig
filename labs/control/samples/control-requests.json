@@ -1,0 +1,46 @@
+{
+  "protocol": "1.0",
+  "samples": [
+    {
+      "name": "submit-pass",
+      "cli": ["submit", "--request-id", "req-pass-1", "--scenario", "scan-login-pass", "--wait"],
+      "mcp": {
+        "name": "apploop_submit",
+        "arguments": {
+          "requestId": "req-pass-1",
+          "scenario": "scan-login-pass",
+          "wait": true
+        }
+      },
+      "expectedState": "succeeded",
+      "expectedCliExitCode": 0
+    },
+    {
+      "name": "submit-fail",
+      "cli": ["submit", "--request-id", "req-fail-1", "--scenario", "scan-login-fail", "--wait"],
+      "mcp": {
+        "name": "apploop_submit",
+        "arguments": {
+          "requestId": "req-fail-1",
+          "scenario": "scan-login-fail",
+          "wait": true
+        }
+      },
+      "expectedState": "failed",
+      "expectedCliExitCode": 1
+    },
+    {
+      "name": "submit-conflict",
+      "cli": ["submit", "--request-id", "req-pass-1", "--scenario", "scan-login-fail"],
+      "mcp": {
+        "name": "apploop_submit",
+        "arguments": {
+          "requestId": "req-pass-1",
+          "scenario": "scan-login-fail"
+        }
+      },
+      "expectedErrorCode": "REQUEST_ID_CONFLICT",
+      "expectedCliExitCode": 2
+    }
+  ]
+}

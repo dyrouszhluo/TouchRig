@@ -1,0 +1,68 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 56;
+ objects = {
+  A00000000000000000000001 = {
+   isa = PBXProject;
+   buildConfigurationList = A00000000000000000000007;
+   compatibilityVersion = "Xcode 14.0";
+   developmentRegion = en;
+   knownRegions = (en, Base);
+   mainGroup = A00000000000000000000002;
+   productRefGroup = A00000000000000000000003;
+   projectDirPath = "";
+   projectRoot = "";
+   targets = (A00000000000000000000004);
+  };
+  A00000000000000000000002 = {
+   isa = PBXGroup;
+   children = (A00000000000000000000005, A00000000000000000000003);
+   sourceTree = "<group>";
+  };
+  A00000000000000000000003 = {
+   isa = PBXGroup;
+   children = (A00000000000000000000006);
+   name = Products;
+   sourceTree = "<group>";
+  };
+  A00000000000000000000004 = {
+   isa = PBXNativeTarget;
+   buildConfigurationList = A00000000000000000000008;
+   buildPhases = (A00000000000000000000009);
+   buildRules = ();
+   dependencies = ();
+   name = Bridge;
+   productName = Bridge;
+   productReference = A00000000000000000000006;
+   productType = "com.apple.product-type.bundle.ui-testing";
+  };
+  A00000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bridge.swift; sourceTree = "<group>";};
+  A00000000000000000000006 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = Bridge.xctest; sourceTree = BUILT_PRODUCTS_DIR;};
+  A00000000000000000000007 = {isa = XCConfigurationList; buildConfigurations = (A0000000000000000000000B); defaultConfigurationName = Debug;};
+  A00000000000000000000008 = {isa = XCConfigurationList; buildConfigurations = (A0000000000000000000000C); defaultConfigurationName = Debug;};
+  A00000000000000000000009 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A0000000000000000000000A); runOnlyForDeploymentPostprocessing = 0;};
+  A0000000000000000000000A = {isa = PBXBuildFile; fileRef = A00000000000000000000005;};
+  A0000000000000000000000B = {
+   isa = XCBuildConfiguration;
+   name = Debug;
+   buildSettings = {
+    IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+    SDKROOT = iphoneos;
+    SWIFT_VERSION = 5.0;
+   };
+  };
+  A0000000000000000000000C = {
+   isa = XCBuildConfiguration;
+   name = Debug;
+   buildSettings = {
+    GENERATE_INFOPLIST_FILE = YES;
+    PRODUCT_BUNDLE_IDENTIFIER = dev.apploop.xcui.bridge;
+    PRODUCT_NAME = "$(TARGET_NAME)";
+    TARGETED_DEVICE_FAMILY = "1,2";
+   };
+  };
+ };
+ rootObject = A00000000000000000000001;
+}

@@ -1,0 +1,7 @@
+interface:
+  display_name: "TouchRig"
+  short_description: "Build and verify iOS and Android apps on a Mac"
+  default_prompt: "Use $apploop to verify this mobile project on its intended target and report the evidence."
+
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""Trusted local transport fixture. It exposes the receiver without the CLI registry."""
+
+import sys
+from pathlib import Path
+
+if sys.argv[1:] != ["runner-receive"]:
+    raise SystemExit(2)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from apploop.mac_runner import receive_stdio
+
+raise SystemExit(receive_stdio())

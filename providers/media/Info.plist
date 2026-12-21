@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>dev.apploop.media</string>
+	<key>CFBundleName</key>
+	<string>apploop-media</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>NSCameraUsageDescription</key>
+	<string>AppLoop Media Host accesses the camera only when explicitly invoked in device mode to stream live frames to the simulator.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>AppLoop Media Host accesses the microphone only when explicitly invoked in device mode to stream live PCM audio to the simulator.</string>
+</dict>
+</plist>

@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>TouchRig Studio</title>
+  <link rel="icon" href="icons.svg#brand" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="virtual-pencil.css">
+  <script src="inventory.js" defer></script>
+  <script src="virtual-pencil.js" defer></script>
+  <script src="studio.js" defer></script>
+</head>
+<body>
+<header class="appbar">
+  <div class="brand"><span class="brand-mark"><svg aria-hidden="true"><use href="icons.svg#brand"></use></svg></span><strong>TouchRig</strong><span class="brand-studio">Studio</span></div>
+  <div class="workspace"><svg aria-hidden="true"><use href="icons.svg#folder"></use></svg><span id="workspace">本地工作区</span></div>
+  <div class="app-actions">
+    <button id="connection" class="connection" type="button" title="重新连接"><i></i><span>正在连接</span></button>
+    <button id="inspector-toggle" class="icon-btn inspector-toggle" title="显示或收起检查器" aria-label="显示或收起检查器" aria-controls="inspector" aria-expanded="true"><svg aria-hidden="true"><use href="icons.svg#panel"></use></svg></button>
+    <button id="lab-check" class="primary" type="button" aria-haspopup="dialog" hidden>双端回归</button>
+    <button id="lab-end" class="secondary" hidden>结束演示</button>
+    <button id="mouse-pencil" class="secondary" aria-haspopup="dialog" aria-label="虚拟 Pencil" title="用鼠标书写 (Shift + P)"><svg aria-hidden="true"><use href="icons.svg#pencil"></use></svg><span>虚拟 Pencil</span></button>
+    <button id="add" class="primary" aria-haspopup="menu" aria-expanded="false"><svg aria-hidden="true"><use href="icons.svg#plus"></use></svg><span>添加设备</span></button>
+    <div id="add-menu" class="popover" role="menu" aria-label="设备配置" hidden>
+      <small>内置演示 · InputLab</small>
+      <button role="menuitem" data-model="iphone"><svg aria-hidden="true"><use href="icons.svg#phone"></use></svg>iPhone</button>
+      <button role="menuitem" data-model="ipad"><svg aria-hidden="true"><use href="icons.svg#tablet"></use></svg>iPad</button>
+      <hr>
+      <button role="menuitem" id="add-attached"><svg aria-hidden="true"><use href="icons.svg#phone"></use></svg>本机设备与 Android</button>
+      <button role="menuitem" id="add-project"><svg aria-hidden="true"><use href="icons.svg#folder"></use></svg>项目应用</button>
+    </div>
+  </div>
+</header>
+<main class="shell" id="shell">
+  <section id="viewport" class="viewport" aria-label="设备画布">
+    <div id="world" class="world"></div>
+    <div class="canvas-title"><strong>设备画布</strong><span id="device-count"></span></div>
+    <div id="empty" class="empty-canvas" hidden><p>画布上没有设备</p><button id="empty-add" type="button">添加设备</button></div>
+    <div class="toolbar floating" role="toolbar" aria-label="画布工具">
+      <button class="icon-btn active" data-mode="select" title="选择 (V)" aria-label="选择 (V)" aria-pressed="true"><svg aria-hidden="true"><use href="icons.svg#cursor"></use></svg></button>
+      <button class="icon-btn" data-mode="hand" title="抓手 (H / 空格)" aria-label="抓手 (H 或空格)" aria-pressed="false"><svg aria-hidden="true"><use href="icons.svg#hand"></use></svg></button>
+      <button class="icon-btn" data-mode="pencil" title="画笔 (P)" aria-label="画笔 (P)" aria-pressed="false"><svg aria-hidden="true"><use href="icons.svg#pencil"></use></svg></button>
+      <span class="tool-rule"></span>
+      <button class="icon-btn" id="tool-fit" title="适应画布 (F)" aria-label="适应画布 (F)"><svg aria-hidden="true"><use href="icons.svg#fit"></use></svg></button>
+      <button class="icon-btn" id="help" title="键盘快捷键 (?)" aria-label="键盘快捷键"><svg aria-hidden="true"><use href="icons.svg#help"></use></svg></button>
+    </div>
+    <div class="zoom floating" aria-label="缩放">
+      <button class="icon-btn" id="zoom-out" aria-label="缩小"><svg aria-hidden="true"><use href="icons.svg#minus"></use></svg></button>
+      <button id="zoom-reset" title="返回 100% 缩放" aria-label="返回 100% 缩放">100%</button>
+      <button class="icon-btn" id="zoom-in" aria-label="放大"><svg aria-hidden="true"><use href="icons.svg#plus"></use></svg></button>
+      <i></i>
+      <button class="icon-btn" id="zoom-fit" title="适应画布 (F)" aria-label="适应画布"><svg aria-hidden="true"><use href="icons.svg#fit"></use></svg></button>
+    </div>
+    <section id="timeline" class="timeline" aria-label="时间线">
+      <button id="timeline-toggle" class="timeline-toggle floating" aria-label="时间线" aria-controls="timeline-body" aria-expanded="false"><svg aria-hidden="true"><use href="icons.svg#timeline"></use></svg><span>时间线</span><svg class="timeline-chevron" aria-hidden="true"><use href="icons.svg#chevron"></use></svg></button>
+      <div id="timeline-body" class="timeline-body floating" hidden><div class="timeline-heading"><strong>会话事件</strong><span id="timeline-device"></span></div><p id="timeline-empty"></p><ol id="events"></ol></div>
+    </section>
+    <button id="overview" class="overview floating" title="点按或拖动以定位画布" aria-label="画布概览，点按定位">
+      <div class="overview-label">概览</div><svg id="overview-map" viewBox="0 0 132 60" aria-hidden="true"></svg>
+    </button>
+    <div id="notice" class="notice" role="status" hidden></div>
+  </section>
+  <aside id="inspector" class="inspector" aria-label="设备检查器">
+    <div class="inspector-heading"><span>检查器</span><button id="close-inspector" class="icon-btn" title="收起检查器" aria-label="收起检查器"><svg aria-hidden="true"><use href="icons.svg#panel"></use></svg></button></div>
+    <div id="inspector-empty" class="inspector-empty" hidden><svg aria-hidden="true"><use href="icons.svg#cursor"></use></svg><p>选择画布上的设备</p></div>
+    <div id="attached-inspector" hidden>
+      <div class="device-identity"><span class="device-glyph"><svg aria-hidden="true"><use href="icons.svg#phone"></use></svg></span>
+        <div class="device-info"><h1 id="attached-name"></h1><span id="attached-kind"></span></div>
+        <button id="attached-refresh" class="text-button">刷新</button></div>
+      <section class="inspector-section">
+        <h2>设备连接</h2>
+        <div class="attached-info" id="attached-info"></div>
+        <p class="hint" id="attached-hint"></p>
+        <div id="attached-controls">
+          <div id="attached-app" hidden>
+            <label><span id="attached-label"></span><input id="attached-target" maxlength="240" spellcheck="false" autocomplete="off"></label>
+            <div class="button-row"><button class="secondary" id="attached-start">启动应用</button><button class="secondary" id="attached-status">应用状态</button></div>
+            <button class="secondary" id="attached-stop">停止应用</button>
+          </div>
+          <div id="attached-android" hidden><button class="secondary" id="attached-nodes">读取可见控件</button>
+            <div class="target-row" id="attached-targets" hidden><select id="attached-select" aria-label="Android 控件"></select><button class="secondary" id="attached-tap">点击</button></div>
+          </div>
+          <button class="secondary" id="attached-preview">获取单帧预览</button>
+          <button class="secondary" id="attached-watch" aria-pressed="false" hidden>开启自动刷新</button>
+          <button class="secondary" id="attached-clear">清除预览</button>
+          <button class="primary" id="attached-boot">启动隔离模拟器</button>
+          <button class="secondary" id="attached-shutdown">回收隔离模拟器</button>
+        </div>
+        <p class="hint" role="status" id="attached-result"></p>
+        <p class="error-copy" role="alert" id="attached-error" hidden></p>
+      </section>
+      <section class="inspector-section" id="attached-remove-group"><button id="attached-remove" class="text-button">从画布移除</button><p class="hint">仅移除卡片，设备和应用保持当前状态。</p></section>
+    </div>
+    <div id="device-inspector">
+      <div class="device-identity">
+        <span class="device-glyph" id="device-glyph"></span>
+        <div class="device-info"><h1 id="device-name"></h1><span id="device-origin"></span></div>
+        <button id="options" class="icon-btn" title="设备选项" aria-label="设备选项" aria-expanded="false" aria-haspopup="menu"><svg aria-hidden="true"><use href="icons.svg#more"></use></svg></button>
+        <div id="options-menu" class="popover" role="menu" aria-label="设备选项" hidden>
+          <button id="edit" role="menuitem">编辑配置</button>
+          <button id="remove" role="menuitem">移除设备</button>
+        </div>
+      </div>
+      <div class="session-strip"><span id="device-state" class="device-status"><i></i><span></span></span><span id="device-stage"></span></div>
+      <p id="session-error" class="error-copy" hidden></p>
+      <button id="session-action" class="primary session-action"></button>
+      <section class="inspector-section">
+        <h2>媒体输入</h2>
+        <p id="media-hint" class="hint">启动设备后可应用输入源。</p>
+        <div class="source-row"><label for="camera"><svg aria-hidden="true"><use href="icons.svg#camera"></use></svg>相机</label><select id="camera"><option value="off">关闭</option><option value="synthetic">合成画面</option><option value="device">Mac 相机</option></select></div>
+        <div class="source-row"><label for="microphone"><svg aria-hidden="true"><use href="icons.svg#mic"></use></svg>麦克风</label><select id="microphone"><option value="off">关闭</option><option value="synthetic">合成音调</option><option value="device">Mac 麦克风</option></select></div>
+        <details id="media-options"><summary><svg aria-hidden="true"><use href="icons.svg#sliders"></use></svg>输入设置</summary>
+          <div class="media-fields">
+            <label>时长（秒）<input id="duration" type="number" required min="1" max="300" value="60"></label>
+            <label>帧率<input id="fps" type="number" required min="1" max="24" value="8"></label>
+            <label>画面种子<input id="seed" type="number" required min="0" max="9999" value="1"></label>
+            <label>音调（Hz）<input id="tone" type="number" required min="80" max="2000" value="440"></label>
+          </div>
+          <button id="permissions" class="text-button">检查 Mac 输入权限</button>
+          <div id="permission-status" class="hint" role="status"></div>
+        </details>
+        <div class="button-row"><button id="apply-source" class="secondary">应用输入</button><button id="stop-source" class="secondary">停止输入</button></div>
+        <p id="media-error" class="error-copy" hidden></p>
+      </section>
+      <section class="inspector-section">
+        <div class="section-title"><h2>PencilKit</h2><button id="pencil-mode" class="tag-button" aria-pressed="false"><svg aria-hidden="true"><use href="icons.svg#pencil"></use></svg>画笔模式</button></div>
+        <p id="pencil-status" class="hint"></p>
+        <p id="pencil-range" class="hint" hidden></p>
+        <button id="pencil-open" class="secondary pair-button" aria-haspopup="dialog">鼠标书写 · 虚拟 Pencil</button>
+        <div class="button-row pencil-actions"><button id="pencil-undo" class="secondary">撤销</button><button id="pencil-clear" class="secondary">清除</button><button id="pencil-test" class="secondary">测试笔划</button></div>
+        <button id="pad-open" class="secondary pair-button" aria-haspopup="dialog" hidden>连接 iPad</button>
+        <p id="pencil-error" class="error-copy" hidden></p>
+      </section>
+      <section class="inspector-section">
+        <h2>会话统计</h2>
+        <dl class="stats"><div><dt>会话时间</dt><dd id="stat-time">—</dd></div><div><dt>画面送达 / 发送</dt><dd id="stat-video">—</dd></div><div><dt>音频送达 / 发送</dt><dd id="stat-audio">—</dd></div></dl>
+        <p id="delivery" class="hint">启动后显示实际发送和送达数量。</p>
+        <p id="audio-loss" class="error-copy" hidden></p>
+        <details id="target-options">
+          <summary>点按目标与 UI 检查</summary>
+          <button id="snapshot" class="secondary">读取可见目标</button>
+          <div class="target-row">
+            <select id="targets" aria-label="可见目标"><option value="">请选择</option></select>
+            <button id="tap" class="secondary" title="通过应用桥接执行控件动作">点按</button>
+          </div>
+          <div class="button-row target-checks">
+            <button id="hit-check" class="secondary">检查点击位置</button>
+            <button id="text-check" class="secondary">检查文字截断</button>
+          </div>
+          <p id="target-status" class="hint" role="status"></p>
+          <p id="check-result" class="target-result" role="status" hidden></p>
+        </details>
+      </section>
+      <section class="inspector-section">
+        <h2>测试工具</h2>
+        <details id="runtime-panel" class="tool-panel">
+          <summary>RuntimeKit · 登录与网络 Mock</summary>
+          <p id="runtime-hint" class="hint">启动设备后可控制登录态、路由与网络 Mock。</p>
+          <dl class="stats tool-stats">
+            <div><dt>登录状态</dt><dd id="runtime-login">—</dd></div>
+            <div><dt>当前路由</dt><dd id="runtime-route">—</dd></div>
+            <div><dt>资料结果</dt><dd id="runtime-storage">—</dd></div>
+            <div><dt>网络统计</dt><dd id="runtime-network">—</dd></div>
+          </dl>
+          <div class="button-row"><button id="runtime-inspect" type="button" class="secondary">读取状态</button><button id="runtime-reset" type="button" class="secondary">重置</button></div>
+          <div class="button-row"><button id="runtime-login-a" type="button" class="secondary">登录 demo-a</button><button id="runtime-login-b" type="button" class="secondary">登录 demo-b</button></div>
+          <div class="button-row"><button id="runtime-expire" type="button" class="secondary">设为过期</button><button id="runtime-logout" type="button" class="secondary">退出登录</button></div>
+          <div class="target-row">
+            <select id="runtime-route-select" aria-label="目标路由">
+              <option value="home">首页 (home)</option>
+              <option value="profile">个人资料 (profile)</option>
+              <option value="settings">设置 (settings)</option>
+            </select>
+            <button id="runtime-route-go" type="button" class="secondary">切换路由</button>
+          </div>
+          <div class="target-row">
+            <select id="runtime-mock-select" aria-label="资料接口 Mock">
+              <option value="success">成功 (success)</option>
+              <option value="http-500">服务端错误 (http-500)</option>
+              <option value="timeout">超时 (timeout)</option>
+              <option value="clear">清除 Mock (clear)</option>
+            </select>
+            <button id="runtime-mock-apply" type="button" class="secondary">设置 Mock</button>
+          </div>
+          <div class="button-row"><button id="runtime-fetch-profile" type="button" class="secondary">请求个人资料</button></div>
+          <p id="runtime-error" class="error-copy" role="alert" hidden></p>
+          <p id="runtime-logs-empty" class="hint">暂无结构化日志。</p>
+          <ol id="runtime-logs" class="tool-log" aria-label="RuntimeKit 结构化日志"></ol>
+        </details>
+        <details id="gatt-panel" class="tool-panel">
+          <summary>虚拟 BLE GATT</summary>
+          <p id="gatt-hint" class="hint">启动设备后可交互测试虚拟外设状态机与特征值。</p>
+          <dl class="stats tool-stats">
+            <div><dt>外设状态</dt><dd id="gatt-state">—</dd></div>
+            <div><dt>心率 2A37</dt><dd id="gatt-char-2a37">—</dd></div>
+            <div><dt>回显 FFF1</dt><dd id="gatt-char-fff1">—</dd></div>
+          </dl>
+          <div class="button-row"><button id="gatt-inspect" type="button" class="secondary">读取</button><button id="gatt-advertise" type="button" class="secondary">广播</button><button id="gatt-scan" type="button" class="secondary">扫描</button></div>
+          <div class="button-row"><button id="gatt-connect" type="button" class="secondary">连接</button><button id="gatt-disconnect" type="button" class="secondary">断开</button><button id="gatt-reset" type="button" class="secondary">重置</button></div>
+          <div class="gatt-fields">
+            <label>特征<select id="gatt-char"><option value="2A37">2A37 · 心率</option><option value="FFF1">FFF1 · 回显</option></select></label>
+            <label>数值 (0–255)<input id="gatt-value" type="number" min="0" max="255" step="1" value="42"></label>
+          </div>
+          <div class="button-row"><button id="gatt-read" type="button" class="secondary">读取值</button><button id="gatt-write" type="button" class="secondary">写入值</button></div>
+          <div class="button-row"><button id="gatt-subscribe" type="button" class="secondary">订阅</button><button id="gatt-notify" type="button" class="secondary">通知</button></div>
+          <p id="gatt-error" class="error-copy" role="alert" hidden></p>
+          <p id="gatt-events-empty" class="hint">暂无 GATT 事件。</p>
+          <ol id="gatt-events" class="tool-log" aria-label="GATT 事件日志"></ol>
+        </details>
+        <details id="gallery-panel" class="tool-panel">
+          <summary>相册导入</summary>
+          <p id="gallery-hint" class="hint">启动设备后可向模拟器相册导入内置示例或项目素材。</p>
+          <div class="button-row"><button id="gallery-sample" type="button" class="secondary">导入示例图片</button><button id="gallery-movie" type="button" class="secondary">导入示例视频</button></div>
+          <div class="target-row">
+            <input id="gallery-asset" type="text" maxlength="200" placeholder="apploop/media/photo.jpg" autocomplete="off" spellcheck="false" aria-label="项目素材路径">
+            <button id="gallery-import" type="button" class="secondary">导入</button>
+          </div>
+          <p id="gallery-status" class="hint" role="status"></p>
+          <p id="gallery-error" class="error-copy" role="alert" hidden></p>
+        </details>
+      </section>
+    </div>
+  </aside>
+</main>
+<dialog id="catalog-dialog" aria-labelledby="catalog-heading">
+  <div class="dialog-head"><h2 id="catalog-heading">连接本机设备</h2><button class="icon-btn" data-close="catalog-dialog" aria-label="关闭"><svg aria-hidden="true"><use href="icons.svg#cross"></use></svg></button></div>
+  <p class="hint">选择设备添加到画布。添加卡片不会启动应用或读取屏幕。</p>
+  <div id="catalog-body" aria-live="polite"></div>
+  <div class="dialog-actions"><button id="catalog-refresh" class="secondary">刷新列表</button></div>
+</dialog>
+<dialog id="configuration">
+  <form id="config-form" method="dialog">
+    <div class="dialog-head"><h2 id="config-heading">设备配置</h2><button type="button" class="icon-btn" data-close="configuration" aria-label="关闭"><svg aria-hidden="true"><use href="icons.svg#cross"></use></svg></button></div>
+    <label>名称<input id="config-name" required maxlength="64" autocomplete="off"></label>
+    <label>型号<select id="config-model"><option value="iphone">iPhone</option><option value="ipad">iPad</option></select></label>
+    <label>应用来源<select id="config-app"><option value="demo">内置演示 · InputLab</option><option value="project">当前项目</option></select></label>
+    <div id="config-project" hidden>
+      <label>项目内的 Xcode 路径<input id="config-path" placeholder="App.xcodeproj" maxlength="240" autocomplete="off"></label>
+      <label>Scheme<input id="config-scheme" maxlength="120" autocomplete="off"></label>
+    </div>
+    <div class="dialog-actions"><button type="button" class="secondary" data-close="configuration">取消</button><button class="primary" value="save">保存</button></div>
+  </form>
+</dialog>
+<dialog id="lab-check-dialog" aria-labelledby="lab-check-title" aria-describedby="lab-check-warning">
+  <div class="dialog-head"><h2 id="lab-check-title">双端回归</h2><button id="lab-check-close" type="button" class="icon-btn" aria-label="关闭" autofocus><svg aria-hidden="true"><use href="icons.svg#cross"></use></svg></button></div>
+  <p id="lab-check-warning">每组测试开始和结束时，两端示例都会重置登录状态、网络 Mock 和日志。</p>
+  <div class="lab-check-cases">
+    <section aria-labelledby="lab-check-login-title">
+      <h3 id="lab-check-login-title">登录与账号切换</h3>
+      <dl><div><dt>iOS</dt><dd id="lab-check-login-ios">待运行 · 35 项检查</dd></div>
+      <div><dt>Android</dt><dd id="lab-check-login-android">待运行 · 35 项检查</dd></div></dl>
+    </section>
+    <section aria-labelledby="lab-check-recovery-title">
+      <h3 id="lab-check-recovery-title">异常恢复</h3>
+      <dl><div><dt>iOS</dt><dd id="lab-check-recovery-ios">待运行 · 45 项检查</dd></div>
+      <div><dt>Android</dt><dd id="lab-check-recovery-android">待运行 · 45 项检查</dd></div></dl>
+    </section>
+  </div>
+  <p id="lab-check-summary" role="status" tabindex="-1">准备就绪</p>
+  <p id="lab-check-refresh" class="hint" hidden></p>
+  <div class="dialog-actions"><button id="lab-check-save" class="secondary" type="button" hidden>下载 JSON 报告</button><button id="lab-check-run" class="primary" type="button">运行回归</button></div>
+</dialog>
+<dialog id="confirm-dialog">
+  <form method="dialog">
+    <div class="dialog-head"><h2 id="confirm-title"></h2></div><p id="confirm-copy"></p>
+    <div class="dialog-actions"><button class="secondary" value="cancel" autofocus>取消</button><button class="primary" value="confirm" id="confirm-action">确认</button></div>
+  </form>
+</dialog>
+<dialog id="pad-dialog" aria-labelledby="pad-title">
+  <div class="dialog-head"><h2 id="pad-title">连接 iPad</h2><button id="pad-close" type="button" class="icon-btn" aria-label="关闭" autofocus><svg aria-hidden="true"><use href="icons.svg#cross"></use></svg></button></div>
+  <form id="pad-form" autocomplete="off" hidden>
+    <p id="pad-mode">仅本机（127.0.0.1） · 可在这台 Mac 上测试。</p>
+    <label class="pad-opt-in"><input id="pad-lan" type="checkbox">在受信任的局域网中使用明文 HTTP</label>
+    <div id="pad-lan-fields" hidden>
+      <label>Mac 的私有 IPv4 地址<input id="pad-ip" type="text" inputmode="decimal" maxlength="15" placeholder="192.168.1.20" autocomplete="off" spellcheck="false" aria-describedby="pad-lan-help"></label>
+      <p id="pad-lan-help" class="hint">在 Mac 的「系统设置 → 网络」中查看当前网络的 IPv4 地址。让 iPad 连接同一网络，在 Safari 中打开配对页，然后用 Apple Pencil 书写。连接仅传输笔输入，不共享相机或屏幕。</p>
+    </div>
+    <div class="dialog-actions"><button id="pad-start" type="submit" class="primary">生成配对链接</button></div>
+  </form>
+  <p id="pad-status" role="status" hidden></p>
+  <div id="pad-pairing" hidden>
+    <img id="pad-qr" width="168" height="168" alt="配对二维码" hidden>
+    <p id="pad-guide" class="hint"></p>
+    <p id="pad-time" class="hint"></p>
+    <label id="pad-manual" hidden>选择并复制配对链接<input id="pad-link" type="text" readonly autocomplete="off" spellcheck="false"></label>
+    <div class="dialog-actions"><button id="pad-copy" class="secondary" hidden>复制链接</button><button id="pad-stop" class="secondary">撤销配对</button></div>
+  </div>
+  <p id="pad-error" class="error-copy" role="alert" hidden></p>
+  <div id="pad-retry" class="dialog-actions" hidden><button id="pad-refresh" class="secondary">重试检查</button></div>
+</dialog>
+<dialog id="virtual-pencil" aria-labelledby="vp-title">
+  <header class="vp-head">
+    <span class="brand-mark"><svg aria-hidden="true"><use href="icons.svg#pencil"></use></svg></span>
+    <h2 id="vp-title">虚拟 Pencil</h2>
+    <span id="vp-mode"></span>
+    <span id="vp-count" aria-live="polite"></span>
+    <button id="vp-undo" class="secondary" title="撤销上一笔 (⌘ / Ctrl + Z)">撤销</button>
+    <button id="vp-clear" class="secondary">清除</button>
+    <button id="vp-close" class="icon-btn" aria-label="关闭虚拟 Pencil" title="关闭 (Esc)"><svg aria-hidden="true"><use href="icons.svg#cross"></use></svg></button>
+  </header>
+  <div class="vp-body">
+    <section class="vp-stage" aria-label="鼠标书写区">
+      <div id="vp-available">
+        <div id="vp-sheet" hidden>
+          <img id="vp-image" alt="应用中的 PencilKit 画布" draggable="false" hidden>
+          <canvas id="vp-ink" aria-label="按住鼠标左键拖动书写，滚轮调节压力" tabindex="0"></canvas>
+          <span id="vp-tip" aria-hidden="true" hidden></span>
+        </div>
+        <p id="vp-wait" role="status"></p>
+      </div>
+      <footer><span>左键拖动书写</span><span>滚轮调压</span><span>Esc 取消当前笔划</span></footer>
+    </section>
+    <aside class="vp-controls" aria-label="虚拟笔设置">
+      <div class="vp-tools">
+        <div class="vp-heading"><strong>模拟笔尖</strong><button id="vp-reset" class="text-button">重置</button></div>
+        <svg class="vp-swatch" viewBox="0 0 208 70" aria-hidden="true">
+          <path d="M16 46Q38 18 50 32T88 39T126 30" id="vp-line"/>
+          <circle cx="167" cy="35" r="22" stroke="#c4c8dc" stroke-dasharray="2 4"/>
+          <g id="vp-direction">
+            <ellipse id="vp-footprint" cx="167" cy="35" rx="8" ry="8"/>
+            <path d="M180 35h13m-5-4 5 4-5 4" stroke="currentColor" stroke-width="1.7"/>
+          </g>
+        </svg>
+        <label>压力 <output id="vp-force-value" for="vp-force"></output><input id="vp-force" type="range" min="0" max="100" value="52"></label>
+        <label>笔身仰角 <output id="vp-altitude-value" for="vp-altitude"></output><input id="vp-altitude" type="range" min="0" max="90" value="90"></label>
+        <label>笔尖方位 <output id="vp-azimuth-value" for="vp-azimuth"></output><input id="vp-azimuth" type="range" min="0" max="359" value="0"></label>
+      </div>
+      <section id="vp-readback" hidden>
+        <strong>应用回读 · 最近一笔</strong>
+        <dl>
+          <div><dt>峰值压力</dt><dd id="vp-peak"></dd></div>
+          <div><dt>仰角</dt><dd id="vp-angle"></dd></div>
+          <div><dt>方位角</dt><dd id="vp-bearing"></dd></div>
+        </dl>
+      </section>
+      <div class="vp-target">
+        <strong id="vp-device"></strong>
+        <p id="vp-info"></p>
+        <p id="vp-error" role="alert" hidden></p>
+        <button id="vp-refresh" class="secondary" hidden>重新读取画布</button>
+        <button id="vp-session" class="primary" hidden>启动 iPad 模拟器</button>
+      </div>
+    </aside>
+  </div>
+</dialog>
+<dialog id="help-dialog">
+  <div class="dialog-head"><h2>画布快捷键</h2><button class="icon-btn" data-close="help-dialog" aria-label="关闭"><svg aria-hidden="true"><use href="icons.svg#cross"></use></svg></button></div>
+  <dl class="shortcuts"><div><dt>选择、拖动设备</dt><dd><kbd>V</kbd></dd></div><div><dt>抓手、平移画布</dt><dd><kbd>H</kbd> <kbd>空格</kbd></dd></div><div><dt>画笔</dt><dd><kbd>P</kbd></dd></div><div><dt>虚拟 Pencil</dt><dd><kbd>Shift</kbd> + <kbd>P</kbd></dd></div><div><dt>适应画布</dt><dd><kbd>F</kbd></dd></div><div><dt>缩放</dt><dd><kbd>Ctrl</kbd> + 滚轮 / 双指捏合</dd></div><div><dt>重置缩放</dt><dd><kbd>0</kbd></dd></div><div><dt>撤销笔划</dt><dd><kbd>⌘ / Ctrl</kbd> + <kbd>Z</kbd></dd></div></dl>
+</dialog>
+</body>
+</html>

@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">AppLoop Android 实验室</string>
+    <string name="wordmark">APPLOOP</string>
+    <string name="lab_title">Android 实验室</string>
+    <string name="lab_description">通过模拟操作探索应用状态。</string>
+    <string name="state_title">应用状态</string>
+    <string name="actions_title">操作</string>
+    <string name="signed_in">已登录</string>
+    <string name="login">登录</string>
+    <string name="fetch_profile">获取个人资料</string>
+    <string name="logout">退出登录</string>
+    <string name="state_format">登录状态：%1$s\n页面：%2$s\n模拟结果：%3$s</string>
+    <string name="account_format">%1$s（%2$s）</string>
+    <string name="status_out">未登录</string>
+    <string name="status_in">已登录</string>
+    <string name="status_expired">已过期</string>
+    <string name="route_home">首页</string>
+    <string name="route_profile">个人资料</string>
+    <string name="route_settings">设置</string>
+    <string name="result_idle">空闲</string>
+    <string name="result_success">成功</string>
+    <string name="result_timeout">超时</string>
+    <string name="result_http">HTTP 500</string>
+    <string name="result_miss">无匹配的模拟结果</string>
+</resources>

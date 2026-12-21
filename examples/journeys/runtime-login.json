@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "id": "baseline",
+      "operation": "inspect",
+      "expect": {
+        "login": {"status": "signed-out", "alias": null},
+        "route": "home",
+        "storage": {"profileResult": "idle"},
+        "network": {"profile": {"outcome": null, "hits": 0, "misses": 0}}
+      }
+    },
+    {
+      "id": "sign-in",
+      "operation": "perform",
+      "params": {"name": "login", "args": {"alias": "demo-a"}},
+      "expect": {
+        "login": {"status": "signed-in", "alias": "demo-a"},
+        "events": [{"name": {"ios": "login.changed", "android": "auth.changed"},
+                    "fields": {"status": "signed-in", "alias": "demo-a"}}]
+      }
+    },
+    {
+      "id": "open-profile",
+      "operation": "perform",
+      "params": {"name": "route", "args": {"route": "profile"}},
+      "expect": {
+        "route": "profile",
+        "events": [{"name": "route.changed", "fields": {"route": "profile"}}]
+      }
+    },
+    {
+      "id": "mock-profile",
+      "operation": "mock",
+      "params": {"endpoint": "profile", "outcome": "success"},
+      "expect": {"network": {"profile": {"outcome": "success", "hits": 0, "misses": 0}}}
+    },
+    {
+      "id": "fetch-mocked-profile",
+      "operation": "perform",
+      "params": {"name": "fetch-profile"},
+      "expect": {
+        "storage": {"profileResult": "success"},
+        "network": {"profile": {"outcome": "success", "hits": 1, "misses": 0}},
+        "events": [{"name": {"ios": "profile.fetched", "android": "profile.fetch"},
+                    "level": "info", "fields": {"result": "success"}}]
+      }
+    },
+    {
+      "id": "clear-profile-mock",
+      "operation": "mock",
+      "params": {"endpoint": "profile", "outcome": "clear"},
+      "expect": {"network": {"profile": {"outcome": null, "hits": 1, "misses": 0}}}
+    },
+    {
+      "id": "fetch-unmocked-profile",
+      "operation": "perform",
+      "params": {"name": "fetch-profile"},
+      "expect": {
+        "storage": {"profileResult": "mock-miss"},
+        "network": {"profile": {"outcome": null, "hits": 1, "misses": 1}},
+        "events": [{"name": {"ios": "profile.fetched", "android": "profile.fetch"},
+                    "level": "warning", "fields": {"result": "mock-miss"}}]
+      }
+    },
+    {
+      "id": "switch-account",
+      "operation": "perform",
+      "params": {"name": "switch-account", "args": {"alias": "demo-b"}},
+      "expect": {
+        "login": {"status": "signed-in", "alias": "demo-b"},
+        "events": [{"name": {"ios": "login.changed", "android": "auth.changed"},
+                    "fields": {"status": "signed-in", "alias": "demo-b"}}]
+      }
+    },
+    {
+      "id": "sign-out",
+      "operation": "perform",
+      "params": {"name": "logout"},
+      "expect": {
+        "login": {"status": "signed-out", "alias": null},
+        "storage": {"profileResult": "idle"},
+        "events": [{"name": {"ios": "login.changed", "android": "auth.changed"},
+                    "fields": {"status": "signed-out"}}]
+      }
+    }
+  ]
+}

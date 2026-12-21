@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "name": "scan-login",
+  "app": {
+    "path": "@sample",
+    "scheme": "ScanLogin"
+  },
+  "camera": "qr",
+  "network": {
+    "status": 500
+  },
+  "steps": [
+    {"tap": "scanButton"},
+    {"play": "camera"},
+    {"expect": {"requests": 1}},
+    {"expect": {"visible": "retryButton"}},
+    {"expect": {"absent": "loadingIndicator"}}
+  ]
+}

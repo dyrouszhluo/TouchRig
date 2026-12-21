@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>dev.apploop.live-host</string>
+    <key>CFBundleName</key>
+    <string>apploop-live-host</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>NSCameraUsageDescription</key>
+    <string>AppLoop streams live camera frames only when you explicitly select the Mac camera.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>AppLoop streams live microphone audio only when you explicitly select the Mac microphone.</string>
+</dict>
+</plist>

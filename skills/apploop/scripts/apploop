@@ -1,0 +1,33 @@
+#!/usr/bin/env sh
+set -eu
+
+# Resolve script directory (following symlinks if any).
+SCRIPT_PATH="$0"
+while [ -L "$SCRIPT_PATH" ]; do
+    LINK_DIR="$(CDPATH= cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd -P)"
+    LINK_TARGET="$(readlink "$SCRIPT_PATH")"
+    case "$LINK_TARGET" in
+        /*) SCRIPT_PATH="$LINK_TARGET" ;;
+        *) SCRIPT_PATH="$LINK_DIR/$LINK_TARGET" ;;
+    esac
+done
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd -P)"
+SKILL_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd -P)"
+
+# 1. Packaged mode: self-contained runtime beside scripts/.
+PACKAGED_BIN="$SKILL_DIR/runtime/bin/apploop"
+if [ -f "$PACKAGED_BIN" ]; then
+    exec "$PACKAGED_BIN" "$@"
+fi
+
+# 2. Source repo mode: <repo>/skills/apploop/scripts/apploop -> <repo>/bin/apploop.
+if [ -d "$SKILL_DIR/../.." ]; then
+    REPO_ROOT="$(CDPATH= cd -- "$SKILL_DIR/../.." && pwd -P)"
+    REPO_BIN="$REPO_ROOT/bin/apploop"
+    if [ -f "$REPO_BIN" ]; then
+        exec "$REPO_BIN" "$@"
+    fi
+fi
+
+echo "apploop: runtime binary not found (checked $PACKAGED_BIN and repo bin/apploop)" >&2
+exit 2
