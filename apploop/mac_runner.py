@@ -24,6 +24,7 @@ SCENARIO = r"[a-z0-9][a-z0-9-]{0,79}"
 COMMIT = r"[0-9a-f]{40}"
 JOB_ID = r"[0-9a-f]{32}"
 ASSERTION_ID = r"[0-9a-f]{64}"
+CANDIDATE_FIELDS = ("specDigest", "sourceDigest", "appDigest", "environmentDigest", "driversDigest")
 OUTCOMES = {"cancelled", "error", "failed", "passed", "unavailable"}
 CRASH_SIGNALS = ("SIGABRT", "SIGBUS", "SIGFPE", "SIGILL", "SIGSEGV", "SIGTRAP", "SIGSYS")
 CRASH_EXCEPTIONS = ("EXC_CRASH", "EXC_BAD_ACCESS", "EXC_BAD_INSTRUCTION", "EXC_ARITHMETIC",
@@ -64,6 +65,9 @@ _BUILTIN_UPPER_CODES = (
     "RUNTIME_MISSING",
     "SCENARIO_NAME_COLLISION",
     "SIMULATOR_CLEANUP",
+    "ENDPOINT_UNVERIFIED",
+    "RESTART_PROCESS_RUNNING",
+    "RESTART_CONTAINER_CHANGED",
     "SMOKE_CONFIG",
     "SMOKE_EXECUTION",
     "TARGET_PID_CHANGED",
@@ -74,6 +78,9 @@ _BUILTIN_UPPER_CODES = (
 )
 SAFE_FAILURE_CODES = {
     **{code: code for code in _BUILTIN_UPPER_CODES},
+    "endpoint_unverified": "ENDPOINT_UNVERIFIED",
+    "restart_process_running": "RESTART_PROCESS_RUNNING",
+    "restart_container_changed": "RESTART_CONTAINER_CHANGED",
     "ui_assertion": "UI_ASSERTION",
     "build_failed": "BUILD_FAILED",
     "build_product": "BUILD_PRODUCT",
@@ -234,6 +241,11 @@ def sanitize_evidence(evidence):
     }
     if failure is not None:
         result["failure"] = failure
+    candidate = evidence.get("candidate")
+    if (outcome == "passed" and not truncated and isinstance(candidate, dict)
+            and all(isinstance(candidate.get(key), str) and re.fullmatch(ASSERTION_ID, candidate[key])
+                    for key in CANDIDATE_FIELDS)):
+        result["candidate"] = {key: candidate[key] for key in CANDIDATE_FIELDS}
     return result
 
 

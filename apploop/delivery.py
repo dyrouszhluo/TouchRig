@@ -1,15 +1,17 @@
 """AppLoop release planning, local approvals, and idempotent distribution."""
 
 import os
+import secrets
 import shutil
 import tarfile
 import tempfile
 import time
 from pathlib import Path
 
+from .candidate import FAILURE_CODES, REQUIRED_PROOFS, is_digest, valid_manifest
 from .delivery_build import build_android, build_ios, sandbox_build
 from .delivery_support import (
-    DIGEST, adapter_command, clean_commit, decode, encode, environment, fail, file_sha,
+    DIGEST, LABEL, adapter_command, checked_path, clean_commit, decode, encode, environment, fail, file_sha,
     load_profile, locked, read_json, sha, snapshot, write_json,
 )
 from .extension_api import tool
@@ -22,7 +24,7 @@ _STAGE = {"type": "string", "enum": list(STAGES)}
 TOOLS = [
     tool("delivery_plan", "Pin a clean repository HEAD and an administrator release profile.",
          {"profile": _STRING, "commit": _STRING}, ("profile", "commit")),
-    tool("delivery_verify", "Run the administrator test verifier against the pinned Git snapshot.",
+    tool("delivery_verify", "Verify the pinned Git snapshot against the administrator candidate policy.",
          _ID, ("deliveryId",)),
     tool("delivery_status", "Read release provenance, stage review digests and redacted receipts.",
          _ID, ("deliveryId",)),
@@ -66,6 +68,8 @@ def _request(state, stage):
     if not verification:
         return None
     if stage == "sign":
+        if state["mode"] == "production" and stage not in state["completed"] and not _candidate_current(state):
+            return None
         return {"deliveryId": state["deliveryId"], "stage": stage, "commit": state["commit"],
                 "tree": state["tree"], "profileDigest": state["profileDigest"],
                 "evidenceSha256": verification["evidenceSha256"]}
@@ -116,9 +120,33 @@ def _status(base, state):
             else:
                 stage_details["status"] = "awaiting-approval"
         stages[stage] = stage_details
-    return {key: state[key] for key in (
+    status = {key: state[key] for key in (
         "deliveryId", "mode", "platform", "commit", "tree", "profile", "profileDigest", "destination", "bundleId",
     )} | {"verification": state.get("verification"), "stages": stages}
+    if state["mode"] == "production":
+        current = _candidate_current(state)
+        status.update(releaseEligible=current, verificationFailure=state.get("verificationFailure"))
+    return status
+
+
+def _build_configuration(profile):
+    build = {"configuration": "Release"}
+    if profile["platform"] == "ios":
+        project = checked_path(profile.get("xcodeProject"))
+        scheme = profile.get("scheme")
+        if project.suffix not in (".xcodeproj", ".xcworkspace") or not isinstance(scheme, str) or not LABEL.fullmatch(scheme):
+            fail("DELIVERY_CONFIG", "Candidate verification requires a valid iOS project and scheme.", 2)
+        return {**build, "xcodeProject": project.as_posix(), "scheme": scheme}
+    if "gradleProject" in profile:
+        build["gradleProject"] = checked_path(profile["gradleProject"]).as_posix()
+    return {**build, "artifactKind": profile["artifactKind"]}
+
+
+def _candidate_current(state, now=None):
+    verification = state.get("verification")
+    return (isinstance(verification, dict) and verification.get("outcome") == "passed"
+            and all(is_digest(verification.get(key)) for key in ("reportSha256", "evidenceSha256", "verifierSha256"))
+            and valid_manifest(verification.get("candidate"), state, now=time.time() if now is None else now))
 
 
 def _plan(base, project, commit, profile_name):
@@ -128,19 +156,21 @@ def _plan(base, project, commit, profile_name):
     folder = base / delivery_id
     folder.mkdir(mode=0o700, exist_ok=True)
     if not (folder / "state.json").exists():
+        candidate_policy = {"candidatePolicySha256": profile["candidatePolicySha256"],
+                            "buildConfiguration": _build_configuration(profile)} if profile["mode"] == "production" else {}
         write_json(folder / "state.json", {
             "deliveryId": delivery_id, "profile": profile_name, "profileDigest": profile["fingerprint"],
             "commit": commit, "tree": tree, "mode": profile["mode"], "platform": profile["platform"],
             "bundleId": profile["bundleId"], "destination": profile["destination"],
-            "approvals": {}, "completed": {},
+            "approvals": {}, "completed": {}, **candidate_policy,
         })
     return _status(base, _state(base, delivery_id)[1])
 
 
-def _manifest(state, path):
-    write_json(path, {key: state[key] for key in (
+def _review(state):
+    return {key: state[key] for key in (
         "deliveryId", "commit", "tree", "mode", "platform", "bundleId", "profileDigest",
-    )})
+    )}
 
 
 def _input(project, state, work):
@@ -149,31 +179,65 @@ def _input(project, state, work):
     source = work / "source"
     snapshot(project, state["commit"], source)
     manifest = work / "review.json"
-    _manifest(state, manifest)
+    write_json(manifest, _review(state))
     return source, manifest
 
 
 def _verified(project, folder, profile, state):
-    if state.get("verification"):
+    production = state["mode"] == "production"
+    if "sign" in state["completed"] or (state.get("verification") and (not production or _candidate_current(state))):
         return
     with tempfile.TemporaryDirectory(prefix="verify-", dir=folder) as temp:
         work = Path(temp)
         source, manifest = _input(project, state, work)
+        if production:
+            request_id = secrets.token_hex(32)
+            started = int(time.time())
+            write_json(manifest, {**_review(state), "verificationId": request_id,
+                                  "candidatePolicySha256": state["candidatePolicySha256"],
+                                  "buildConfiguration": state["buildConfiguration"]})
+            # Once a refresh starts, a failure must leave no usable sign approval.
+            state.pop("verification", None)
+            state["approvals"].pop("sign", None)
+            state["verificationFailure"] = {"code": "VERIFICATION_FAILED"}
+            write_json(folder / "state.json", state)
         raw = adapter_command(profile, [profile["verifier"], "verify", str(source), str(manifest)],
                               work, "DELIVERY_TEST_FAILED", env=environment(work), limit=65536)
         result = decode(raw, "DELIVERY_TEST_FAILED")
         tests = result.get("tests")
         evidence = result.get("reportSha256")
-        if (result.get("outcome") != "passed" or result.get("exitCode") != 0
+        if production:
+            if result.get("outcome") == "failed":
+                _record_verification_failure(folder, state, result.get("failure"))
+            candidate = result.get("candidate")
+            if not valid_manifest(candidate, state, now=time.time(), request_id=request_id, started=started):
+                fail("DELIVERY_TEST_FAILED", "The reviewed snapshot lacks current candidate proof.", 1)
+        if (result.get("outcome") != "passed" or type(result.get("exitCode")) is not int or result["exitCode"] != 0
                 or result.get("commit") != state["commit"] or result.get("tree") != state["tree"]
                 or type(tests) is not int or not 1 <= tests <= 10000000
                 or not isinstance(evidence, str) or not DIGEST.fullmatch(evidence)):
             fail("DELIVERY_TEST_FAILED", "The reviewed snapshot lacks successful, matching test evidence.", 1)
+        if production and tests != sum(proof["checks"] for proof in candidate["proofs"].values()):
+            fail("DELIVERY_TEST_FAILED", "The candidate proof count does not match the verification result.", 1)
         state["verification"] = {
             "outcome": "passed", "tests": tests, "reportSha256": evidence, "evidenceSha256": sha(raw),
             "verifierSha256": file_sha(Path(profile["verifier"])),
         }
+        if production:
+            state["verification"]["candidate"] = candidate
+            state.pop("verificationFailure", None)
         write_json(folder / "state.json", state)
+
+
+def _record_verification_failure(folder, state, failure):
+    failure = failure if isinstance(failure, dict) else {}
+    kind, code = failure.get("kind"), failure.get("code")
+    detail = {"code": code if isinstance(code, str) and code in FAILURE_CODES else "VERIFICATION_FAILED"}
+    if isinstance(kind, str) and kind in REQUIRED_PROOFS | {"runner"}:
+        detail["kind"] = kind
+    state["verificationFailure"] = detail
+    write_json(folder / "state.json", state)
+    fail("DELIVERY_TEST_FAILED", f"Candidate verification failed ({detail['code']}).", 1)
 
 
 def _file(folder, completed):
@@ -191,6 +255,8 @@ def _sign(project, folder, profile, state):
     with tempfile.TemporaryDirectory(prefix="sign-", dir=folder) as temp:
         work = Path(temp)
         source, manifest = _input(project, state, work)
+        if state["mode"] == "production" and not _candidate_current(state):
+            fail("DELIVERY_VERIFICATION_REQUIRED", "Candidate evidence expired before the signing build.", 3)
         env = environment(work)
         if profile["mode"] == "sandbox":
             artifact, fingerprint = sandbox_build(source, work, profile, env, manifest)
@@ -292,6 +358,8 @@ def _handle(name, args, project, home):
             stage = _stage(args.get("stage"))
             if stage in state["completed"]:
                 _file(folder, state["completed"]["sign"])
+            elif stage == "sign" and state["mode"] == "production" and not _candidate_current(state):
+                fail("DELIVERY_VERIFICATION_REQUIRED", "Verify current candidate evidence before signing.", 3)
             elif not _approved(state, stage, _digest(state, stage)):
                 fail("DELIVERY_APPROVAL_REQUIRED", "Approve this exact stage review digest in the local CLI.", 3)
             elif stage == "sign":
@@ -340,6 +408,8 @@ def local_approve(project, home, delivery_id, stage, digest):
                 _file(folder, state["completed"]["sign"])
             if not _confirm_terminal(stage, digest, state):
                 fail("DELIVERY_APPROVAL_DECLINED", "The release approval was declined.", 1)
+            if stage == "sign" and _digest(state, stage) != digest:
+                fail("DELIVERY_APPROVAL_STALE", "Candidate evidence expired during approval.", 2)
             state["approvals"][stage] = {"digest": digest, "approvedAt": time.time()}
             write_json(folder / "state.json", state)
             return _status(base, state)

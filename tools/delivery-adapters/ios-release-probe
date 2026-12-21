@@ -1,0 +1,16 @@
+#!/usr/bin/python3 -I
+"""Launch an independently rebuilt Release simulator app from a trusted source snapshot."""
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from apploop.release_probe import verify
+
+if __name__ == "__main__":
+    if len(sys.argv) != 4 or sys.argv[1] != "verify":
+        raise SystemExit(2)
+    try:
+        print(json.dumps(verify(Path(sys.argv[2]), json.loads(Path(sys.argv[3]).read_text()))))
+    except Exception:
+        raise SystemExit(4)

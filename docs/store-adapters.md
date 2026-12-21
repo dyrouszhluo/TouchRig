@@ -12,28 +12,67 @@ Use the dedicated release account and reviewed build environment described in [r
 4. Create separate owner-only evidence and ledger directories for the release account. Run the installed distributor once as that account with `init-ledger`. Keep that original SQLite ledger across releases, outages and upgrades. Use one release host and one ledger for each app. Protect its private files and persist them across host restarts. Coordinate a migration with the previous host offline and the full ledger intact. Keep no parallel upload or distribution workflow for the configured app.
 5. Configure the installed paths as `verifier` and `distributor` in the app's `production` delivery profile. Keep the bundle ID, destination, and certificate SHA-256 aligned with the adapter policies. Allow enough profile time for the verifier's entire scenario suite and for the distributor's preflight, upload or submission, and confirmation calls.
 
-### Verifier policy
+### Candidate verifier policy
 
 ```json
 {
   "kind": "verifier",
   "platform": "ios",
-  "bundleId": "com.example.myapp",
+  "bundleId": "dev.touchrig.westieclass",
   "apploop": "/private/opt/apploop/bin/apploop",
   "evidence": "/Users/release/apploop-evidence/my-app",
   "scenarioTimeout": 600,
   "scenarios": {
-    "ios-smoke": ["foreground UI"],
-    "sign-in": ["step 1 visible"]
+    "lesson-retry": ["foreground UI"]
   },
   "specDigests": {
-    "ios-smoke": "<reviewed ios-smoke specDigest>",
-    "sign-in": "<reviewed sign-in specDigest>"
+    "lesson-retry": "<reviewed lesson-retry specDigest>"
+  },
+  "candidate": {
+    "maxAgeSeconds": 7200,
+    "release": {
+      "executable": "/private/opt/apploop/runtime/tools/delivery-adapters/ios-release-probe",
+      "executableSha256": "<sha256 of installed release probe>",
+      "check": "startup",
+      "checks": ["startup"],
+      "timeoutSeconds": 600,
+      "settings": {"project": "WestieClass.xcodeproj", "scheme": "WestieClass", "visible": "homeTitle"}
+    },
+    "journey": {
+      "executable": "/private/etc/apploop/adapters/my-app/verify/journey-probe",
+      "executableSha256": "<sha256 of installed journey probe>",
+      "check": "lesson-journey",
+      "checks": ["resume-lesson"],
+      "timeoutSeconds": 600,
+      "settings": {"name": "lesson-recovery", "specSha256": "<reviewed journey fixture digest>"}
+    },
+    "physical": {
+      "executable": "/private/etc/apploop/adapters/my-app/verify/device-probe",
+      "executableSha256": "<sha256 of installed physical probe>",
+      "check": "phone-test-plan",
+      "checks": ["device-cold-start"],
+      "timeoutSeconds": 600,
+      "settings": {"testPlan": "CandidateDevice", "deviceAlias": "release-phone"}
+    }
   }
 }
 ```
 
-Use actual scenario and report assertion names from the installed AppLoop and reviewed project. Name the assertions required for each scenario, and include the acceptance scenarios specific to the app. The synthetic `offline-check` scenario cannot satisfy this production verifier. Each scenario runs fresh against the supplied snapshot through the installed CLI. The verifier checks the scenario identity, exit status, assertion results, and cleanup. It retains the reports alongside the review manifest and policy fingerprint under a content-addressed filename and reports the file's SHA-256 and the number of required assertions to AppLoop.
+Use the scenario and assertion names from the reviewed project. The verifier runs each scenario fresh against a separate copy of the reviewed snapshot through the installed CLI. It checks the scenario identity, exit status, assertion results and cleanup. `offline-check` is excluded. A candidate must include at least one pinned smoke specification. The verifier retains the review, policy and suite commitments alongside the raw reports in its evidence directory. `maxAgeSeconds` starts when verification begins, with a maximum of seven days. Set it above the expected duration of the complete verification suite.
+
+For iOS Release startup, point the verifier at `tools/delivery-adapters/ios-release-probe` within a root-controlled runtime installation that includes `apploop` and `providers`. Use the same project and scheme as the delivery profile. The example journey and device executables represent app-specific administrator integrations. Configure them for the independently reviewed journey, authorized device and required checks for the app. If a required probe is unavailable, the signing stage stays blocked. The iOS probe can directly check Release startup on the simulator while a physical test slot is unavailable.
+
+Every installed probe runs as `PROBE verify SNAPSHOT REQUEST.json` from a new private directory. The request contains the full `review`, `policySha256`, `kind`, policy-selected `check` and `settings`, and a new `requestId`. Build and run against that snapshot with clean build and device state. Bind the report to the actual tested app digest and a fingerprint of its toolchain, dependencies and target environment. The verifier supplies a private AppLoop home and pins the probe executable bytes.
+
+The probe returns a bounded JSON object with the matching `requestId`, `outcome`, `exitCode`, `cleanup`, `configuration`, `layer`, `fresh`, `replayed`, `appDigest`, `environmentDigest`, `checks` and `failure`. Each check is `{ "name": "startup", "passed": true }` or another required check name. A passing report uses `outcome: "passed"`, integer `exitCode: 0`, `cleanup: "complete"`, `fresh: true`, `replayed: false` and `failure: null`. An iOS Release startup report uses `configuration: "Release-iphonesimulator"`, `layer: "simulator"` and `debugBridge: false`. A physical proof uses `Release-iphoneos` and `physical`. An iOS journey proof uses `Debug-iphonesimulator` and `simulator`. A structured failed probe response can report `failure: { "code": "APP_CRASHED" }` using process exit zero so the gate can retain that reason.
+
+A journey wrapper can start an isolated RuntimeKit target built from the snapshot, check the independent journey definition, run `journey run` with a new request, check all expected assertions, and reset and stop the target. A physical wrapper can use an authorized developer-mode device and reviewed physical XCTest plan with fresh build provenance, required hardware assertions and verified cleanup. The existing `journey run` and `physical test` responses lack some candidate proof fields. [Journey runner](journey.md) · [Physical XCTest](physical.md)
+
+Run `ci/check-candidate.sh PROJECT PRODUCTION_PROFILE` at the reviewed clean HEAD. This entry point creates the plan and verifies the candidate, using the same gate as `delivery verify`. Its JSON output can be stored with the CI job. [CI usage](../ci/README.md)
+
+#### Require a registered Mac Runner
+
+Add a `runner` object under `candidate` when the policy requires independent execution on the registered Mac. Use `checkout` for the absolute client registration path, `clientHome` for the dedicated private home containing `.apploop-admin/runner`, `projectId` and `profile` for the administrator-approved route, `scenario` for one of the pinned local smoke suites, and `timeoutSeconds` for its terminal report deadline. The verifier submits a new request at the reviewed commit, polls the report and compares the spec, source digest and ordered driver sequence with local scenario evidence. A truncated report or incomplete cleanup blocks the gate. [Mac Runner registration](mac-runner.md)
 
 #### Migrating a smoke policy
 

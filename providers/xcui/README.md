@@ -15,6 +15,8 @@ with XCUISession(device.udid, bundle, work, cancelled) as ui:
 
 `hittable` 检查唯一匹配的元素是否启用且 `isHittable`。响应的 `ok` 表示桥完成了查询，`check.reason` 给出命中结果。标题宽度需要通过进程内 UIKit 检查。
 
+`ui.request("typeText", "searchField", text="Sample item")` 点击聚焦文本控件并输入合成测试数据。`ui.request("swipe", "resultsList", direction="up")` 在指定元素上执行一次滑动。两个请求均要求精确且唯一的无障碍标识和可交互的元素。操作响应通过 `ok` 报告是否成功执行，需要界面状态时再发送 `snapshot`。
+
 测试 Runner 与 Python 通过带会话 token 的本机 TCP 连接交换 JSON。构建日志和 XCTest 结果留在私有 run 工作目录中。诊断文件不属于导出证据。
 
 仅验证 Runner 编译，不启动模拟器。

@@ -72,7 +72,7 @@ def _state(job, **updates):
 
 def _finish(
     job, outcome, exit_code, cleanup, failure=None, assertions=None,
-    assertion_count=None, truncated=None, failure_detail=None,
+    assertion_count=None, truncated=None, failure_detail=None, candidate=None,
 ):
     raw_evidence = {
         "outcome": outcome,
@@ -80,6 +80,7 @@ def _finish(
         "cleanup": cleanup,
         "failureCode": failure,
         "assertions": assertions if assertions is not None else [],
+        "candidate": candidate,
     }
     if assertion_count is not None:
         raw_evidence["assertionCount"] = assertion_count
@@ -289,6 +290,31 @@ def _evidence(report):
     )
 
 
+def _candidate_evidence(report):
+    acceptance, provenance = report.get("acceptance"), report.get("provenance")
+    assertions = report.get("assertions")
+    if (not isinstance(acceptance, dict) or not isinstance(provenance, dict)
+            or provenance.get("status") != "measured" or provenance.get("configuration") != "Debug-iphonesimulator"
+            or provenance.get("dataBaseline") != "disposable-empty"
+            or not isinstance(assertions, list) or not 1 <= len(assertions) <= MAX_ASSERTIONS
+            or acceptance.get("expectedAssertions") != len(assertions)):
+        return None
+    from .acceptance import assertion_id
+    spec = acceptance.get("specDigest")
+    if not isinstance(spec, str) or not re.fullmatch(ASSERTION_ID, spec):
+        return None
+    drivers = []
+    for step, item in enumerate(assertions):
+        if (not isinstance(item, dict) or item.get("step") != step or item.get("passed") is not True
+                or item.get("assertionId") != assertion_id(spec, step)
+                or item.get("driver") not in ("in-process", "xcuitest")):
+            return None
+        drivers.append(item["driver"])
+    return {"specDigest": spec, "sourceDigest": provenance.get("sourceDigest"),
+            "appDigest": provenance.get("appDigest"), "environmentDigest": provenance.get("envFingerprint"),
+            "driversDigest": hashlib.sha256(json.dumps(drivers, separators=(",", ":")).encode()).hexdigest()}
+
+
 def worker(job_id, lock_fd):
     # The inherited flock stays held for this process's whole lifetime.
     os.set_inheritable(lock_fd, False)
@@ -300,6 +326,7 @@ def worker(job_id, lock_fd):
     job = state / "jobs" / job_id
     workspace = job / "work"
     result = ("error", 4, "incomplete", "RUNNER_EXECUTION_FAILED", [])
+    candidate = None
     stop = False
 
     def terminate(*_args):
@@ -335,6 +362,8 @@ def worker(job_id, lock_fd):
                     report = execute(checkout, submission["scenario"], "fixed", workspace / "run",
                                      cancelled, lambda _stage: None)
                     result = _evidence(report)
+                    if result[0] == "passed":
+                        candidate = _candidate_evidence(report)
             cleanup = result[2] if result[3] != "RUNNER_EXECUTION_FAILED" else "complete"
             if not lease.valid():
                 result = ("unavailable", 3, cleanup, "RUNNER_LEASE_LOST", [])
@@ -354,4 +383,4 @@ def worker(job_id, lock_fd):
                 _clear_job(job)
             except OSError:
                 result = (result[0], result[1], "incomplete", *result[3:])
-            _finish(job, *result)
+            _finish(job, *result, candidate=candidate)

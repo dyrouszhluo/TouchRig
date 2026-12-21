@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "app": {"path": "InputProof.xcodeproj", "scheme": "InputProof"},
+  "steps": [
+    {"expect": {"visible": "sample-field"}},
+    {"expect": {"absent": "text-matched"}},
+    {"expect": {"absent": "swipe-received"}},
+    {"typeText": {"target": "sample-field", "text": "sample 42"}},
+    {"expect": {"visible": "text-matched"}},
+    {"swipe": {"target": "swipe-surface", "direction": "up"}},
+    {"expect": {"visible": "swipe-received"}}
+  ]
+}

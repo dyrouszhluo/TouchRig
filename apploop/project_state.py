@@ -41,6 +41,7 @@ _FAILURES = frozenset("""
     INVALID_VARIANT LAUNCH_FAILED MEDIA_ERROR MISSING_CAPABILITY MISSING_PLUGIN
     MISSING_PROVIDER PROJECT_NOT_FOUND PROVIDER_BUILD_FAILED RUNTIME_MISSING
     SCENARIO_LOAD_ERROR SCENARIO_NAME_COLLISION SCENARIO_NOT_FOUND SIMULATOR_CLEANUP
+    ENDPOINT_UNVERIFIED RESTART_PROCESS_RUNNING RESTART_CONTAINER_CHANGED
     SMOKE_CONFIG SMOKE_EXECUTION TARGET_NOT_FOUND TARGET_PID_CHANGED TIMELINE_WRITE
     UI_ASSERTION UI_BRIDGE_BUILD UI_ERROR UI_TIMEOUT UI_UNAVAILABLE WORKER_ERROR
     WORKER_LOST WORKER_START_FAILED
@@ -286,7 +287,12 @@ def _delivery(_directory, delivery_id, record, now):
         return item
     item["nextStage"] = stage
     approved = _mapping(approvals.get(stage)).get("approvedAt")
-    if not verified:
+    candidate_ready = verified
+    if stage == "sign" and record.get("mode") == "production":
+        from .delivery import _candidate_current
+        candidate_ready = _candidate_current(record, now=now)
+        item["releaseEligible"] = candidate_ready
+    if not candidate_ready:
         item["nextAction"] = _action("verify_delivery")
     elif _number(approved) and approved <= now:
         expires = approved + _APPROVAL_TTL

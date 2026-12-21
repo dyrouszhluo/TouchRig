@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -11,10 +12,11 @@ import time
 import uuid
 
 from . import acceptance, build, device, provenance, reports
-from .app_exit import Launch, ProcessGone
+from .app_exit import Launch, ProcessGone, alive
+from .endpoint import Endpoint
 from .process_control import signal_group
 from .ui_checks import CHECK_REASONS, LAYOUT_CHECKS, check_evidence
-from .xcui import XCUIError, XCUISession
+from .xcui import INPUT_ACTIONS, XCUIError, XCUISession, validate_input_action
 
 DEFAULT = "ios-smoke"
 CONTAINERS = {".xcodeproj", ".xcworkspace"}
@@ -102,12 +104,27 @@ def _app(project, app):
 def _step(step):
     if not isinstance(step, dict) or len(step) != 1:
         raise ValueError("Each smoke step must have one action")
+    if "testEndpoint" in step:
+        if step["testEndpoint"] not in ("offline", "online"):
+            raise ValueError("Expected testEndpoint offline or online")
+        return "testEndpoint", step["testEndpoint"]
+    if "coldRestart" in step:
+        if step["coldRestart"] is not True:
+            raise ValueError("Expected coldRestart to be true")
+        return "coldRestart", None
+    name, value = next(iter(step.items()))
+    if name in INPUT_ACTIONS:
+        arg = INPUT_ACTIONS[name]
+        if not isinstance(value, dict) or value.keys() != {"target", arg}:
+            raise ValueError(f"Expected target and {arg} for {name}")
+        validate_input_action(name, value["target"], {arg: value[arg]})
+        return name, value
     if "tap" in step:
         action, target = "tap", step["tap"]
     else:
         expect = step.get("expect")
         if not isinstance(expect, dict) or len(expect) != 1:
-            raise ValueError("Expected a tap or one UI assertion")
+            raise ValueError("Expected tap, coldRestart, typeText, swipe, or one UI assertion")
         action, target = next(iter(expect.items()))
         if action not in {"visible", "absent"} | LAYOUT_CHECKS:
             raise ValueError("Expected visible, absent, hittable or notTruncated")
@@ -144,18 +161,42 @@ def _scenario(project, scenario):
     if driver not in ("auto", "xcuitest"):
         raise ValueError("Expected driver auto or xcuitest")
     actions = [_step(step) for step in steps]
-    if driver == "xcuitest" and any(action == "notTruncated" for action, _ in actions):
-        raise ValueError("notTruncated requires the in-process UIKit driver (driver auto)")
+    uses_input = any(action in INPUT_ACTIONS for action, _ in actions)
+    if any(action == "notTruncated" for action, _ in actions):
+        if uses_input:
+            raise ValueError("notTruncated cannot be combined with typeText or swipe")
+        if driver == "xcuitest":
+            raise ValueError("notTruncated requires the in-process UIKit driver (driver auto)")
+    if uses_input:
+        driver = "xcuitest"
+    if driver == "xcuitest" and any(action == "coldRestart" for action, _ in actions):
+        raise ValueError("coldRestart requires the in-process UIKit driver (driver auto)")
+    changes = [value for action, value in actions if action == "testEndpoint"]
+    if changes and (driver == "xcuitest" or changes != ["offline", "online"] * (len(changes) // 2)):
+        raise ValueError("Use paired testEndpoint offline/online transitions with the in-process driver")
     return _app(project, config["app"]), actions, screenshot, driver
 
 
 def allow_fallback(steps, driver):
-    return driver == "auto" and bool(steps) and not any(action in LAYOUT_CHECKS for action, _ in steps)
+    return driver == "auto" and bool(steps) and not any(
+        action in LAYOUT_CHECKS or action in ("coldRestart", "testEndpoint") for action, _ in steps
+    )
 
 
 def _check_cancelled(cancelled):
     if cancelled():
         raise InterruptedError
+
+
+def _wait_for_exit(pid, cancelled):
+    deadline = time.monotonic() + TIMEOUT
+    while True:
+        _check_cancelled(cancelled)
+        if not alive(pid):
+            return
+        if time.monotonic() >= deadline:
+            raise SmokeFailure("restart_process_running", "The previous app process did not terminate", 4)
+        time.sleep(POLL_INTERVAL)
 
 
 def _build_bridge(output, cancelled):
@@ -246,8 +287,8 @@ class XCTestUI(UI):
         self.cancelled = cancelled
         self.seen = set()
 
-    def request(self, deadline, action, target=None):
-        return self.session.request(action, target)
+    def request(self, deadline, action, target=None, **arguments):
+        return self.session.request(action, target, **arguments)
 
 
 def execute(project, scenario, variant, work, cancelled, progress):
@@ -323,15 +364,31 @@ def execute(project, scenario, variant, work, cancelled, progress):
             _check_cancelled(cancelled)
             event("installing")
             documents = simulator.install(app, bundle)
+            if any(action == "coldRestart" for action, _ in steps):
+                original_container = documents.parent.resolve(strict=True)
+                original_identity = original_container.stat()
+
+            endpoint = None
+            if any(action == "testEndpoint" for action, _ in steps):
+                endpoint = drivers.enter_context(Endpoint())
+                env["APPLOOP_TEST_PORT"] = str(endpoint.port)
+                env["APPLOOP_TEST_ENDPOINT"] = f"http://127.0.0.1:{endpoint.port}/"
+                report["inputs"]["networkScope"] = "test-endpoint-only"
+
+            def start_launch(previous_pid=None):
+                launched = time.time()
+                pid = simulator.launch(bundle, env, dylibs)
+                if type(pid) is not int or pid <= 1:
+                    raise SmokeFailure("target_pid_changed", "Could not verify the launched app process", 4)
+                if pid == previous_pid:
+                    raise SmokeFailure("target_pid_changed", "The app launch returned the previous process ID", 4)
+                return Launch(app, bundle, simulator.udid, launched, pid)
+
             event("launching")
-            launched = time.time()
-            pid = simulator.launch(bundle, env, dylibs)
-            if type(pid) is not int or pid <= 1:
-                raise SmokeFailure("target_pid_changed", "Could not verify the launched app process", 4)
-            launch = Launch(app, bundle, simulator.udid, launched, pid)
+            launch = start_launch()
             guarded = launch.guard(cancelled, lambda: step)
             _check_cancelled(guarded)
-            drivers.callback(_check_cancelled, guarded)
+            drivers.callback(lambda: _check_cancelled(guarded))
 
             def use_xcuitest():
                 _check_cancelled(guarded)
@@ -358,8 +415,48 @@ def execute(project, scenario, variant, work, cancelled, progress):
                 ui.wait(lambda visible: True)
             _check_cancelled(guarded)
             record_assertion("foreground UI", True, "Received a foreground app snapshot")
-            for step, (action, target) in enumerate(steps, 1):
+            for step, (action, operand) in enumerate(steps, 1):
                 event(action)
+                arguments = {}
+                target = operand
+                if action in INPUT_ACTIONS:
+                    target = operand["target"]
+                    arg = INPUT_ACTIONS[action]
+                    arguments[arg] = operand[arg]
+
+                if action == "testEndpoint":
+                    passed = endpoint.transition(ui, operand == "online")
+                    record_assertion(f"step {step} {action}", passed, "Loopback TCP observation",
+                                     details={"scope": "test-endpoint-only", "expected": operand,
+                                              "observations": list(endpoint.observations), "confirmed": passed})
+                    if not passed:
+                        fail("endpoint_unverified", "Could not verify endpoint transition", 4)
+                        break
+                    continue
+                if action == "coldRestart":
+                    _check_cancelled(guarded)
+                    previous_pid = launch.pid
+                    simulator.terminate(bundle, strict=True)
+                    guarded = cancelled
+                    _wait_for_exit(previous_pid, cancelled)
+                    container = simulator.data_container(bundle).resolve()
+                    if container != original_container or not os.path.samestat(original_identity, container.stat()):
+                        raise SmokeFailure("restart_container_changed", "The app data container changed", 4)
+
+                    # A new bridge process would execute the last command again.
+                    (documents / "apploop-ui.in").unlink(missing_ok=True)
+                    (documents / "apploop-ui.out").unlink(missing_ok=True)
+                    launch = start_launch(previous_pid)
+                    guarded = launch.guard(cancelled, lambda: step)
+                    ui = UI(documents, guarded)
+                    ui.wait(lambda visible: True)
+                    _check_cancelled(guarded)
+                    if endpoint is not None and not endpoint.observed(ui):
+                        raise SmokeFailure("endpoint_unverified", "Endpoint state changed during restart", 4)
+                    record_assertion(f"step {step} {action}", True, "Received UI from a new app process",
+                                     details={"previousProcessExited": True, "distinctProcess": True,
+                                              "sameDataContainer": True})
+                    continue
 
                 if action in LAYOUT_CHECKS:
                     details = ui.check(action, target)
@@ -389,11 +486,12 @@ def execute(project, scenario, variant, work, cancelled, progress):
                         ui = use_xcuitest()
                         passed = ui.wait(condition)
                 _check_cancelled(guarded)
-                if passed and action == "tap":
-                    result = ui.request(time.monotonic() + TIMEOUT, "tap", target)
+                if passed and (action == "tap" or action in INPUT_ACTIONS):
+                    result = ui.request(time.monotonic() + TIMEOUT, action, target, **arguments)
                     _check_cancelled(guarded)
                     if result is None or result.get("ready") is False:
-                        raise SmokeFailure("ui_unavailable", "The app did not acknowledge the tap", 4)
+                        operation = "tap" if action == "tap" else "UI action"
+                        raise SmokeFailure("ui_unavailable", f"The app did not acknowledge the {operation}", 4)
                     passed = result["ok"]
                 message = "UI check passed" if passed else "Configured UI condition was not met"
                 record_assertion(f"step {step} {action}", passed, message)

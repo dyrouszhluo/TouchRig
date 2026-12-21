@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "app": {"path":"InputProof.xcodeproj","scheme":"InputProof"},
+  "steps": [
+    {"expect":{"visible":"save"}},
+    {"testEndpoint":"offline"},
+    {"tap":"save"},
+    {"expect":{"visible":"saved-locally"}},
+    {"coldRestart":true},
+    {"expect":{"visible":"retry-sync"}},
+    {"testEndpoint":"online"},
+    {"tap":"retry-sync"},
+    {"expect":{"visible":"synced"}},
+    {"coldRestart":true},
+    {"expect":{"visible":"save"}},
+    {"expect":{"absent":"retry-sync"}}
+  ]
+}

@@ -2,6 +2,35 @@
 #import <Foundation/Foundation.h>
 #import <Network/Network.h>
 #import <UIKit/UIKit.h>
+#import <arpa/inet.h>
+#import <errno.h>
+#import <fcntl.h>
+#import <poll.h>
+#import <unistd.h>
+
+// A fixed loopback health endpoint owned by this run. Never take a host or
+// port from a UI request. A timeout is inconclusive, not proof of an outage.
+static NSString *AppLoopEndpointObservation(void) {
+    NSInteger port = NSProcessInfo.processInfo.environment[@"APPLOOP_TEST_PORT"].integerValue;
+    if (port < 1024 || port > 65535) return @"unknown";
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return @"unknown";
+    struct sockaddr_in addr = {.sin_len = sizeof(addr), .sin_family = AF_INET,
+                               .sin_port = htons((uint16_t)port),
+                               .sin_addr = {.s_addr = htonl(INADDR_LOOPBACK)}};
+    int status = -1;
+    if (fcntl(fd, F_SETFL, O_NONBLOCK) == 0) {
+        status = connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0 ? 0 : errno;
+        if (status == EINPROGRESS) {
+            struct pollfd wait = {.fd = fd, .events = POLLOUT};
+            socklen_t size = sizeof(status);
+            if (poll(&wait, 1, 1000) <= 0 ||
+                getsockopt(fd, SOL_SOCKET, SO_ERROR, &status, &size) != 0) status = -1;
+        }
+    }
+    close(fd);
+    return status == 0 ? @"connected" : status == ECONNREFUSED ? @"refused" : @"unknown";
+}
 
 static NSString *const kAppLoopUIInputFile = @"apploop-ui.in";
 static NSString *const kAppLoopUIOutputFile = @"apploop-ui.out";
@@ -282,6 +311,14 @@ static BOOL AppLoopPreviewMatches(dispatch_data_t incoming, NSData *expected) {
     NSString *target = [rawTarget isKindOfClass:[NSString class]] ? (NSString *)rawTarget : nil;
 
     NSString *outPath = [docs stringByAppendingPathComponent:kAppLoopUIOutputFile];
+
+    if ([action isEqualToString:@"probeEndpoint"]) {
+        NSString *observed = AppLoopEndpointObservation();
+        [self writeResponse:@{@"id": requestId, @"visible": @[], @"observation": observed,
+                              @"ok": [observed isEqualToString:@"unknown"] ? @NO : @YES} toPath:outPath];
+        _processing = NO;
+        return;
+    }
 
     dispatch_async(dispatch_get_main_queue(), ^{
         NSDictionary *response = [self handleAction:action target:target requestId:requestId];

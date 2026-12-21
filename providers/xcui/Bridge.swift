@@ -5,6 +5,21 @@ import XCTest
 private struct Request: Decodable {
     let action: String
     let target: String?
+    let text: String?
+    let direction: String?
+}
+
+private enum SwipeDirection: String {
+    case up, down, left, right
+
+    func perform(on element: XCUIElement) {
+        switch self {
+        case .up: element.swipeUp()
+        case .down: element.swipeDown()
+        case .left: element.swipeLeft()
+        case .right: element.swipeRight()
+        }
+    }
 }
 
 private struct Reply: Encodable {
@@ -76,6 +91,13 @@ private struct Channel {
 }
 
 final class BridgeTests: XCTestCase {
+    private var recordedIssue = false
+
+    override func record(_ issue: XCTIssue) {
+        recordedIssue = true
+        super.record(issue)
+    }
+
     func testServe() throws {
         let environment = ProcessInfo.processInfo.environment
         guard let bundle = environment["APPLOOP_XCUI_BUNDLE"],
@@ -119,6 +141,8 @@ final class BridgeTests: XCTestCase {
                 return Reply(ok: false, ready: true, visible: [], error: "Target element is not tappable.")
             }
             element.tap()
+        case "typeText", "swipe":
+            return performInput(request, in: app)
         case "snapshot":
             break
         default:
@@ -130,6 +154,41 @@ final class BridgeTests: XCTestCase {
             .map(\.identifier)
             .filter { !$0.isEmpty }
         return Reply(ok: true, ready: true, visible: Array(Set(visible)).sorted(), error: nil)
+    }
+
+    private func performInput(_ request: Request, in app: XCUIApplication) -> Reply {
+        recordedIssue = false
+        guard let identifier = request.target, !identifier.isEmpty else {
+            return Reply(ok: false, ready: true, visible: [], error: "Missing accessibility identifier.")
+        }
+        let elements = app.descendants(matching: .any).matching(identifier: identifier)
+            .allElementsBoundByAccessibilityElement.filter { $0.identifier == identifier }
+        guard elements.count == 1, let element = elements.first,
+              element.isEnabled, element.isHittable, !recordedIssue else {
+            return Reply(ok: false, ready: true, visible: [], error: "Target element is not uniquely actionable.")
+        }
+
+        if request.action == "typeText" {
+            guard let text = request.text, !text.isEmpty, text.unicodeScalars.count <= 256,
+                  text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil,
+                  [.textField, .textView, .searchField].contains(element.elementType), !recordedIssue else {
+                return Reply(ok: false, ready: true, visible: [], error: "Expected text and a nonsecure text control.")
+            }
+            element.tap()
+            if !recordedIssue, app.state == .runningForeground {
+                element.typeText(text)
+            } else {
+                return Reply(ok: false, ready: false, visible: [], error: "Could not focus the text control.")
+            }
+        } else {
+            guard let direction = request.direction.flatMap(SwipeDirection.init(rawValue:)) else {
+                return Reply(ok: false, ready: true, visible: [], error: "Invalid swipe direction.")
+            }
+            direction.perform(on: element)
+        }
+
+        return Reply(ok: !recordedIssue, ready: true, visible: [],
+                     error: recordedIssue ? "XCTest could not complete the UI action." : nil)
     }
 
     private func hitCheck(identifier: String, in app: XCUIApplication) -> String {

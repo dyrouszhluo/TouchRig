@@ -113,3 +113,9 @@ python3 tools/package_skill.py /absolute/new/path/apploop
 主机测试需要 Xcode、Swift、Node.js、Ruby 与 Git，使用本机测试替身和合成媒体。可选设备、浏览器、签名和平台服务的测试条件见[验证手册](docs/verification.md)。源码内含演示数据。仅在用户允许时采集设备或读取画面。分享证据前清除私人内容、路径、配对链接和凭据。
 
 [MIT 许可证](LICENSE) · Copyright (c) 2026 AppLoop contributors。分发时保留版权和许可声明。Xcode、Android SDK、系统镜像、JDK、Gradle 和商店账号不随包分发。
+
+### 0.4.0-rc.6 的验收变化
+
+[iOS 场景](docs/ios-smoke.md)支持 XCUITest 文本输入、滑动，以及应用内的冷启动和测试端点断开与恢复。重启前后检查同一数据容器，并在新进程中重新验证界面。
+
+生产签名前，`ci/check-candidate.sh PROJECT PRODUCTION_PROFILE` 从指定提交验证场景、关键业务流程、真机和 Release 启动。可额外要求注册式 Mac Runner 复验。旧生产配置需要先按[验证器安装及迁移](docs/store-adapters.md)固定策略摘要与验证程序，再创建新计划。iOS Release 模拟器启动验证器随源码提供，业务流程和真机程序由项目管理员配置。CI 不执行签名或分发。

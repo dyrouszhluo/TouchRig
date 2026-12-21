@@ -46,3 +46,10 @@
 针对已经使用 AppLoop 模拟相机与本地登录服务的用户应用，可在项目的 `.apploop/scenarios/<name>.json` 定义扫码场景。格式参考随包分发的 `runtime/examples/scan-login/scenarios/`。设置真实项目的相对路径和 scheme，按序检查点击、相机播放、本地请求数和 UI 结果。
 
 自定义扫码场景需要应用使用 `AVCaptureVideoDataOutput` 接收并解码模拟画面，并向 `APPLOOP_LOGIN_URL` 提供的本机地址发送 POST，JSON 请求体为 `{"code":"<解码文本>"}`。示例场景使用 `scanButton`、`loadingIndicator`、`retryButton` 和 `loggedIn`；自定义场景应填写项目控件实际暴露的 accessibility identifier。缺少这些集成时，为用户项目配置适合的检查或报告阻塞。
+
+## 输入、滑动和持久化
+
+- 输入可用 `{"typeText":{"target":"field","text":"Sample 42"}}`，滑动可用 `{"swipe":{"target":"list","direction":"up"}}`。只用合成文本，禁用含私密值的截图。两者使用 XCUITest。操作后追加用户可观察的 UI 断言。
+- 对持久化场景，在写入进度与读取结果之间添加 `{"coldRestart":true}`。检查旧进程确已退出、新进程不同、数据容器相同，以及原值在重启后仍可见。
+- 可用 `{"testEndpoint":"offline"}` 和 `{"testEndpoint":"online"}` 成对包围操作。只对 Debug 应用通过 `APPLOOP_TEST_ENDPOINT` 接入的本地 GET 服务有效。进程内 TCP 观测不代表系统全局离线。务必另查业务层失败及恢复。
+- 重启和端点验证使用默认进程内驱动。与输入、滑动、显式 XCUITest 分开运行。

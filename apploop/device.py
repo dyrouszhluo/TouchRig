@@ -619,6 +619,18 @@ class Device:
         if rc != 0:
             raise DeviceError(f"simctl install failed: {stderr.strip()}")
 
+        self._installed.add(valid_bundle)
+        docs = self.data_container(valid_bundle) / "Documents"
+        docs.mkdir(parents=True, exist_ok=True)
+        return docs
+
+    def data_container(self, bundle: str) -> Path:
+        """Resolve the data container of an app installed by this lease."""
+        _check_cancelled(self._cancelled)
+        udid = self._require_udid()
+        valid_bundle = _validate_bundle(bundle)
+        if valid_bundle not in self._installed:
+            raise DeviceError("app was not installed by this device lease")
         rc, stdout, stderr = _run_simctl(
             ["get_app_container", udid, valid_bundle, "data"],
             timeout=SIMCTL_IO_TIMEOUT,
@@ -627,10 +639,7 @@ class Device:
         if rc != 0 or not stdout.strip():
             raise DeviceError(f"simctl get_app_container failed: {stderr.strip()}")
 
-        docs = Path(stdout.strip()) / "Documents"
-        docs.mkdir(parents=True, exist_ok=True)
-        self._installed.add(valid_bundle)
-        return docs
+        return Path(stdout.strip())
 
     def launch(self, bundle: str, env: dict[str, str], dylibs: list[Path]) -> int:
         """Launch installed app with SIMCTL_CHILD_* env and optional injected dylibs, returning PID."""
@@ -685,15 +694,17 @@ class Device:
         if rc != 0:
             raise DeviceError(f"simctl screenshot failed: {stderr.strip()}")
 
-    def terminate(self, bundle: str) -> None:
+    def terminate(self, bundle: str, *, strict: bool = False) -> None:
         """Terminate a running app on the disposable simulator."""
         _check_cancelled(self._cancelled)
         udid = self._require_udid()
         valid_bundle = _validate_bundle(bundle)
         if valid_bundle not in self._installed:
             raise DeviceError("app was not installed by this device lease")
-        _run_simctl(
+        rc, _, stderr = _run_simctl(
             ["terminate", udid, valid_bundle],
             timeout=SIMCTL_IO_TIMEOUT,
             cancelled=self._cancelled,
         )
+        if strict and rc != 0:
+            raise DeviceError(f"simctl terminate failed: {stderr.strip()}")

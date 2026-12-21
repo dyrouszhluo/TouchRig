@@ -4,7 +4,7 @@ from contextlib import ExitStack
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, Mock, patch
 
 from apploop import smoke
 
@@ -41,7 +41,7 @@ class SmokeTests(unittest.TestCase):
         built = {"ok": True, "app": str(app), "bundleId": "dev.apploop.demo"}
         with ExitStack() as stack:
             stack.enter_context(patch.object(smoke.build, "build", return_value=built))
-            stack.enter_context(patch.object(smoke, "_build_bridge"))
+            bridge = stack.enter_context(patch.object(smoke, "_build_bridge"))
             stack.enter_context(patch.object(smoke, "TIMEOUT", 0.02))
             stack.enter_context(patch.object(smoke, "POLL_INTERVAL", 0.001))
             simulator = stack.enter_context(patch.object(smoke.device, "Device")).return_value
@@ -56,7 +56,9 @@ class SmokeTests(unittest.TestCase):
                     smoke.UI, "request", side_effect=lambda _, action, target=None: reply(action, target)
                 ))
             report = self.run_smoke()
-            if not xcuitest:
+            if xcuitest:
+                bridge.assert_not_called()
+            else:
                 session.assert_not_called()
             return report, request
 
@@ -89,6 +91,20 @@ class SmokeTests(unittest.TestCase):
             {"steps": [{"tap": "loginButton", "play": "camera"}]},
             {"steps": [{"expect": {"visible": "login", "absent": "retry"}}]},
             {"steps": [{"expect": {"hittable": []}}]},
+            {"steps": [{"coldRestart": 1}]},
+            {"steps": [{"coldRestart": False}]},
+            {"steps": [{"coldRestart": True, "tap": "loginButton"}]},
+            {"driver": "xcuitest", "steps": [{"coldRestart": True}]},
+            {"steps": [{"typeText": {"target": "", "text": "fixture"}}]},
+            {"steps": [{"typeText": {"target": "field", "text": "bad\nline"}}]},
+            {"steps": [{"typeText": {"target": "field", "text": "x" * 257}}]},
+            {"steps": [{"typeText": {"target": "field", "text": ""}}]},
+            {"steps": [{"typeText": {"target": "field", "text": True}}]},
+            {"steps": [{"swipe": {"target": "feed", "direction": "diagonal"}}]},
+            {"steps": [{"swipe": {"target": "feed", "direction": "up", "duration": 2}}]},
+            {"steps": [{"swipe": {"target": "feed"}}]},
+            {"steps": [{"swipe": {"target": "feed", "direction": "up"}},
+                       {"expect": {"notTruncated": "pageTitle"}}]},
             {"driver": "xcuitest", "steps": [{"expect": {"notTruncated": "pageTitle"}}]},
             {"allowScreenshot": 1},
             {"driver": "invalid"},
@@ -181,6 +197,56 @@ class SmokeTests(unittest.TestCase):
         self.assertEqual(report["assertions"][-1]["details"], {"status": "failed", "reason": "not_hittable"})
         self.assertEqual(request.call_args.args, ("hittable", "button"))
 
+    def test_input_actions_select_xcuitest_and_execute_once(self):
+        fixture = "Synthetic sample 样本"
+        self.config(steps=[{"typeText": {"target": "field", "text": fixture}},
+                           {"swipe": {"target": "feed", "direction": "up"}},
+                           {"expect": {"visible": "result"}}])
+        ready = {"ok": True, "ready": True, "visible": ["field", "feed", "result"]}
+        report, request = self.check_driver(lambda *_, **__: ready, xcuitest=True)
+        self.assertEqual(report["exitCode"], 0)
+        self.assertTrue(smoke.acceptance.valid_evidence(report))
+        self.assertEqual(report["acceptance"]["driverPolicy"], "xcuitest")
+        self.assertEqual(request.call_args_list, [
+            call("snapshot", None), call("snapshot", None), call("typeText", "field", text=fixture),
+            call("snapshot", None), call("swipe", "feed", direction="up"), call("snapshot", None),
+        ])
+        self.assertNotIn(fixture, json.dumps(report, ensure_ascii=False))
+        timeline = (self.work / "artifacts" / "timeline.jsonl").read_text(encoding="utf-8")
+        self.assertNotIn(fixture, timeline)
+        self.assertEqual([json.loads(line)["phase"] for line in timeline.splitlines()].count("typeText"), 1)
+
+    def test_failed_action_stops_before_next_step(self):
+        self.config(steps=[{"typeText": {"target": "field", "text": "sample"}},
+                           {"expect": {"visible": "result"}}])
+
+        def reply(action, *_args, **_kwargs):
+            return {"ok": action != "typeText", "ready": True, "visible": ["field"], "error": "sample"}
+
+        report, request = self.check_driver(reply, xcuitest=True)
+        self.assertEqual(report["exitCode"], 1)
+        self.assertEqual(report["failure"]["step"], 1)
+        self.assertNotIn("sample", json.dumps(report))
+        self.assertEqual(request.call_args_list, [
+            call("snapshot", None), call("snapshot", None), call("typeText", "field", text="sample"),
+        ])
+
+    def test_xcuitest_input_action_wire_format(self):
+        session = smoke.XCUISession("12345678-1234-1234-1234-1234567890ab", "dev.apploop.demo",
+                                    self.work, lambda: False)
+        session._server = Mock()
+        session._connection = Mock()
+        with patch.object(session, "_read_line", return_value=b'{"ok":true,"ready":true,"visible":[]}'):
+            with self.assertRaises(ValueError):
+                session.request("typeText", "field", text="line\nbreak")
+            session._connection.sendall.assert_not_called()
+            self.assertTrue(session.request("typeText", "field", text="样本")["ok"])
+            self.assertTrue(session.request("swipe", "feed", direction="left")["ok"])
+        self.assertEqual([json.loads(item.args[0]) for item in session._connection.sendall.call_args_list], [
+            {"action": "typeText", "target": "field", "text": "样本"},
+            {"action": "swipe", "target": "feed", "direction": "left"},
+        ])
+
     def test_check_runs_against_private_debug_build(self):
         self.config(allowScreenshot=True)
         app = self.work / "derived" / "Build" / "Products" / "Debug-iphonesimulator" / "Demo.app"
@@ -250,6 +316,125 @@ class SmokeTests(unittest.TestCase):
                 else:
                     in_process.assert_not_called()
                     bridge.assert_not_called()
+
+    def test_cold_restart_waits_for_exit_and_resets_the_bridge(self):
+        self.config(steps=[{"tap": "button"}, {"coldRestart": True}, {"expect": {"visible": "saved"}}])
+        app = self.work / "derived" / "Build" / "Products" / "Debug-iphonesimulator" / "Demo.app"
+        app.mkdir(parents=True)
+        documents = self.work / "container" / "Documents"
+        documents.mkdir(parents=True)
+        mailbox = [documents / name for name in ("apploop-ui.in", "apploop-ui.out")]
+        app_data = documents / "app-data"
+        app_data.write_text("kept")
+        bundle = "dev.apploop.demo"
+        built = {"ok": True, "app": str(app), "bundleId": bundle}
+        active_pid = 101
+        pids = iter((101, 102))
+        termination_pending = False
+        old_exit_checked = False
+        ui_after_launch = []
+
+        def check_pid(pid, sig):
+            nonlocal old_exit_checked
+            self.assertEqual(sig, 0)
+            if termination_pending and pid == 101 and active_pid == 101:
+                if old_exit_checked:
+                    raise ProcessLookupError
+                old_exit_checked = True
+            elif pid != active_pid:
+                raise ProcessLookupError
+
+        def terminate(target, *, strict):
+            nonlocal termination_pending
+            self.assertEqual(target, bundle)
+            self.assertTrue(strict)
+            self.assertEqual(active_pid, 101)
+            self.assertTrue(all(path.exists() for path in mailbox))
+            termination_pending = True
+
+        def launch(target, env, dylibs):
+            nonlocal active_pid
+            active_pid = next(pids)
+            if active_pid == 102:
+                self.assertTrue(old_exit_checked)
+                self.assertTrue(all(not path.exists() for path in mailbox))
+                self.assertEqual(app_data.read_text(), "kept")
+            return active_pid
+
+        def reply(ui, deadline, action, target=None):
+            ui_after_launch.append((active_pid, ui))
+            for path in mailbox:
+                path.write_text(action)
+            return {"ok": True, "ready": True, "visible": ["button" if active_pid == 101 else "saved"]}
+
+        with patch.object(smoke.build, "build", return_value=built), \
+                patch.object(smoke, "_build_bridge"), patch.object(smoke.device, "Device") as device, \
+                patch.object(smoke, "XCUISession") as xcuitest, \
+                patch.object(smoke, "POLL_INTERVAL", 0.001), \
+                patch.object(smoke.UI, "request", autospec=True, side_effect=reply), \
+                patch("apploop.app_exit.os.kill", side_effect=check_pid):
+            simulator = device.return_value
+            simulator.cleanup = "complete"
+            simulator.install.return_value = documents
+            simulator.data_container.return_value = documents.parent
+            simulator.launch.side_effect = launch
+            simulator.terminate.side_effect = terminate
+            report = self.run_smoke()
+            simulator.install.assert_called_once_with(app, bundle)
+            simulator.terminate.assert_called_once_with(bundle, strict=True)
+            simulator.__exit__.assert_called_once()
+            self.assertEqual(simulator.launch.call_count, 2)
+            self.assertEqual(simulator.launch.call_args_list[0], simulator.launch.call_args_list[1])
+            xcuitest.assert_not_called()
+        self.assertEqual(report["outcome"], "passed")
+        self.assertTrue(smoke.acceptance.valid_evidence(report))
+        self.assertEqual(report["assertions"][2]["details"], {
+            "previousProcessExited": True, "distinctProcess": True, "sameDataContainer": True,
+        })
+        self.assertEqual([pid for pid, _ in ui_after_launch], [101, 101, 101, 102, 102])
+        self.assertIsNot(ui_after_launch[2][1], ui_after_launch[3][1])
+
+    def test_cold_restart_fails_closed_on_bad_lifecycle(self):
+        self.config(steps=[{"coldRestart": True}, {"expect": {"visible": "saved"}}])
+        documents = self.work / "container" / "Documents"
+        documents.mkdir(parents=True)
+        for failure, gone, data_path, launch_count in (
+            ("restart_process_running", False, documents.parent, 1),
+            ("restart_container_changed", True, self.work / "different", 1),
+            ("target_pid_changed", True, documents.parent, 2),
+        ):
+            with self.subTest(failure=failure):
+                app = self.work / "derived" / "Build" / "Products" / "Debug-iphonesimulator" / "Demo.app"
+                app.mkdir(parents=True)
+                built = {"ok": True, "app": str(app), "bundleId": "dev.apploop.demo"}
+                terminated = False
+
+                def terminate(*args, **kwargs):
+                    nonlocal terminated
+                    terminated = True
+
+                def check_pid(*args):
+                    if gone and terminated:
+                        raise ProcessLookupError
+
+                with patch.object(smoke.build, "build", return_value=built), \
+                        patch.object(smoke, "_build_bridge"), patch.object(smoke.device, "Device") as device, \
+                        patch.object(smoke, "TIMEOUT", 0.01), patch.object(smoke, "POLL_INTERVAL", 0.001), \
+                        patch.object(smoke.UI, "request", return_value={"ok": True, "ready": True, "visible": []}), \
+                        patch("apploop.app_exit.os.kill", side_effect=check_pid):
+                    simulator = device.return_value
+                    simulator.cleanup = "complete"
+                    simulator.install.return_value = documents
+                    simulator.data_container.return_value = data_path
+                    simulator.launch.return_value = 101
+                    simulator.terminate.side_effect = terminate
+                    report = self.run_smoke()
+                    self.assertEqual(simulator.launch.call_count, launch_count)
+                    simulator.__exit__.assert_called_once()
+                self.assertEqual(report["exitCode"], 4)
+                self.assertEqual(report["failure"]["code"], failure)
+                self.assertEqual(report["failure"]["step"], 1)
+                self.assertEqual(len(report["assertions"]), 1)
 
     def test_missing_id_on_both_drivers_fails_without_tapping(self):
         self.config(steps=[{"tap": "missing"}])

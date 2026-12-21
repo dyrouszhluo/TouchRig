@@ -64,3 +64,7 @@
 `tools/check-host.sh` 运行无设备回归。`ci/check-mobile.sh --project "$PWD" --avd "$AVD" --output-dir ci-out/mobile` 使用临时 iOS 和 Android 目标，运行内置登录故障与恢复流程，写出 JSON 和 JUnit。已有授权目标可按[场景接口](../docs/journey.md)使用 `ci/check-journey.sh`。所有目标都应显式确认重置与回收。
 
 [双端 CI 配置](../docs/mobile-ci.md) · [分层验证手册](../docs/verification.md) · [Mac Runner 注册与取消](../docs/mac-runner.md)
+
+## 生产候选验证
+
+在已配置生产 profile 的发布主机上，从已审核提交的干净检出运行 `./ci/check-candidate.sh "$PROJECT" "$PROFILE"`。命令将 JSON 写到标准输出，并透传验证退出码。候选须通过场景、旅程、真机及 Release 启动检查。管理员策略可要求 Mac Runner 对同一提交独立执行固定场景。证据缺失、失败或过期时，签名阶段保持阻塞。CI 入口只运行计划与验证。 [候选策略](../docs/store-adapters.md#candidate-verifier-policy)

@@ -107,6 +107,10 @@ def load_profile(project, name):
     platform = profile.get("platform")
     if mode not in ("production", "sandbox") or platform not in ("ios", "android"):
         fail("DELIVERY_CONFIG", "Administrator mode and platform are required.", 2)
+    if mode == "production":
+        pin = profile.get("candidatePolicySha256")
+        if not isinstance(pin, str) or not DIGEST.fullmatch(pin):
+            fail("DELIVERY_CONFIG", "Production delivery requires an administrator candidate policy fingerprint.", 2)
     timeout = profile.get("timeout", 1200)
     if type(timeout) is not int or not 1 <= timeout <= 3600:
         fail("DELIVERY_CONFIG", "Administrator timeout must be 1 through 3600 seconds.", 2)

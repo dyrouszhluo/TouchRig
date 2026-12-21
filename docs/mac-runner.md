@@ -75,6 +75,8 @@ Report evidence retains the first 100 assertion outcomes by ordinal. `assertionC
 
 ## Local integration check
 
+For a measured smoke suite, a complete passing report can include a bounded `candidate` evidence projection with the specification, source, app, environment and ordered-driver digests. A production candidate policy can require a new registered Runner execution and match this projection to its local scenario. [Candidate policy](store-adapters.md#require-a-registered-mac-runner)
+
 Run `python3 -m unittest discover -s tests -p 'test_mac_runner.py' -v` from AppLoop. The fixture creates a temporary bare Git repository, administrator registry and runner state, then calls a real local stdio receiver for `offline-check`. It also tests lease contention, denied input, replay, cancellation state and worker-loss reconciliation. No external SSH connections or devices are used.
 
 

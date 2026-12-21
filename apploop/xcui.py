@@ -18,6 +18,23 @@ from .build import _run_cancellable
 
 _PROVIDER = Path(__file__).resolve().parents[1] / "providers" / "xcui"
 _MAX_REPLY = 256 * 1024
+INPUT_ACTIONS = {"typeText": "text", "swipe": "direction"}
+SWIPE_DIRECTIONS = ("up", "down", "left", "right")
+
+
+def validate_input_action(action, target, arguments):
+    argument = INPUT_ACTIONS[action]
+    if arguments.keys() != {argument}:
+        raise ValueError(f"Expected {argument} for {action}")
+    if (not isinstance(target, str) or not target.strip() or len(target) > 256
+            or not target.isprintable()):
+        raise ValueError("Expected a printable accessibility identifier")
+    value = arguments[argument]
+    if action == "typeText":
+        if not isinstance(value, str) or not 0 < len(value) <= 256 or not value.isprintable():
+            raise ValueError("Expected 1–256 printable characters of synthetic text")
+    elif value not in SWIPE_DIRECTIONS:
+        raise ValueError("Expected swipe direction up, down, left, or right")
 
 
 class XCUIError(RuntimeError):
@@ -25,7 +42,7 @@ class XCUIError(RuntimeError):
 
 
 class XCUISession:
-    """Query accessibility and tap within one foreground app, during a device lease."""
+    """Query and interact with one foreground app during a device lease."""
 
     def __init__(self, udid, bundle, work, cancelled):
         if not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", udid):
@@ -186,10 +203,14 @@ class XCUISession:
                     connection.close()
                     self._buffer.clear()
 
-    def request(self, action, target=None):
-        """Perform one synchronous accessibility snapshot, hit check, or tap."""
-        if action not in ("snapshot", "hittable", "tap"):
-            raise ValueError("Expected snapshot, hittable, or tap.")
+    def request(self, action, target=None, **arguments):
+        """Perform one synchronous UI request."""
+        if not isinstance(action, str):
+            raise ValueError("Unsupported XCTest request.")
+        if action in INPUT_ACTIONS:
+            validate_input_action(action, target, arguments)
+        elif action not in ("snapshot", "hittable", "tap") or arguments:
+            raise ValueError("Unsupported XCTest request.")
         if action != "snapshot" and (not isinstance(target, str) or not 0 < len(target) <= 1024):
             raise ValueError("The action needs an accessibility identifier.")
         if self._server is None or self._failed:
@@ -198,7 +219,7 @@ class XCUISession:
             self._check_cancelled()
             if self._connection is None:
                 self._connect()
-            payload = json.dumps({"action": action, "target": target}, ensure_ascii=False)
+            payload = json.dumps({"action": action, "target": target, **arguments}, ensure_ascii=False)
             self._connection.sendall(payload.encode("utf-8") + b"\n")
             reply = json.loads(self._read_line(self._connection, time.monotonic() + 30))
             if (not isinstance(reply, dict) or type(reply.get("ok")) is not bool
