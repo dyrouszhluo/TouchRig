@@ -374,6 +374,7 @@ class SmokeTests(unittest.TestCase):
                 patch.object(smoke, "XCUISession") as xcuitest, \
                 patch.object(smoke, "POLL_INTERVAL", 0.001), \
                 patch.object(smoke.UI, "request", autospec=True, side_effect=reply), \
+                patch("apploop.app_exit.has_exited", return_value=False), \
                 patch("apploop.app_exit.os.kill", side_effect=check_pid):
             simulator = device.return_value
             simulator.cleanup = "complete"
@@ -427,6 +428,7 @@ class SmokeTests(unittest.TestCase):
                         patch.object(smoke, "_build_bridge"), patch.object(smoke.device, "Device") as device, \
                         patch.object(smoke, "TIMEOUT", 0.01), patch.object(smoke, "POLL_INTERVAL", 0.001), \
                         patch.object(smoke.UI, "request", return_value={"ok": True, "ready": True, "visible": []}), \
+                        patch("apploop.app_exit.has_exited", return_value=False), \
                         patch("apploop.app_exit.os.kill", side_effect=check_pid):
                     simulator = device.return_value
                     simulator.cleanup = "complete"
