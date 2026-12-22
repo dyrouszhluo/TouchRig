@@ -43,8 +43,12 @@ def _read(fd, name):
         return None
     with os.fdopen(file, "rb") as stream:
         meta = os.fstat(file)
-        if (not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or meta.st_size > 192 * 1024):
+        if not stat.S_ISREG(meta.st_mode) or meta.st_nlink > 1 or meta.st_size > 192 * 1024:
             raise OSError("Invalid mailbox")
+        if meta.st_nlink == 0:
+            # The SDK atomically replaced the file after open. Poll the new
+            # name within the same deadline, without publishing another request.
+            return None
         try:
             value = json.loads(stream.read(192 * 1024 + 1))
             return value if type(value) is dict else None

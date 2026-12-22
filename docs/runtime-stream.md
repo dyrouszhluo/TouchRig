@@ -28,6 +28,8 @@ sequenceDiagram
 
 旧 Swift 应用继续使用 `session runtime "$SID" inspect`。旧 Android 应用用 `android start --runtime`，然后使用原有的 `android runtime`。不要为旧 SDK 强制指定 `--stream`。没有注册的业务数据不会出现在状态里。iOS 真机暂不支持此通道。
 
+旧版 iOS SDK 会用新文件替换上一次回执。从 3.3.4 起，如果读取时恰好发生替换，TouchRig 会在原来的时限内读取新文件，只接受本次请求的回执。超时仍返回 `SDK_NO_RECEIPT`，不会重新执行操作。此时请先检查实际状态，避免重复提交。
+
 ### 在同一台模拟器上调试音视频
 
 从 3.3.2 起，iOS 媒体中继和 RuntimeKit 使用不同的本地连接。`session start` 会分别配置这两条连接。启用输入时，同时核对应用收到的帧数和音频包数，以及业务状态是否更新。媒体源已启动不代表应用已经收到数据。[联合复验](../integration/p2/README.md)使用合成输入，无需打开本机传感器。
